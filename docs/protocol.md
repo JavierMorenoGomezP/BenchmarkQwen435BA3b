@@ -41,6 +41,19 @@ Use a separate watchdog with approximately one-second sampling and stop after th
 
 Use one request at a time and a run lock. Persist each start before inference. Stop scheduling on any fault. On uncertain cancellation, do not overlap an unload with a potentially active request. Verify the owned runner is idle before unloading and check release and memory recovery. On unexpected reboot preserve evidence and inspect the previous boot before any further work. A watchdog cannot prevent a kernel hang or reset.
 
+## Phase 1 manual smoke test
+
+Can the pinned local build complete one cold Ollama request and release its resources within the existing protections? This is one viability observation. Repeatability, sustained use and practical limits require later evidence.
+
+- Use the Phase 0 digest, template, Ollama 0.40.21, Q4_K_M weights, configured q4_0 KV, one model, one slot and automatic placement. Keep the 272 W cap, automatic cooling and clocks. Close other clients. Require an empty model list. Cold refers to Ollama residency. Filesystem caches may be warm.
+- Run one streamed `POST /api/chat` with temperature 0, `think=false`, 4,096 context, 512 output tokens and `keep_alive="5s"`. Ask for the integer sum of 19 and 23. Retain the package's other defaults. One chat maximum, zero retries, zero explicit unloads. Metadata polling continues around the call. Allow 300 s for chat, 45 s for release and a 420 s overall deadline, plus final evidence writes.
+- **Load** requires observing the expected running digest and context via `/api/ps`. Record total and VRAM bytes, the non-VRAM difference and sampled system memory independently. Mixed placement is eligible. Byte accounting cannot determine the fraction of operations executed by the CPU. Review layer, backend and KV evidence in journal events where available.
+- **Answer** requires a complete stream with valid counts, a normal stop below the budget, no reasoning or tool calls, and exactly `42` after trimming whitespace. Report wall time, time to visible content and the server's load, prompt and generation metrics. Subtract reported cached tokens from prompt throughput. A very short decode gives a weak throughput estimate.
+- **Resources** require no stop signal. Keep the table above and the historical BIOS 4.43 replay CPU stop at 85 °C. Respect lower critical sensor limits. Require 512 MiB of free disk space. Screen this boot for serious kernel faults and the preceding two minutes for service faults. Check current journal access, sensor labels, CPU Tctl, dedicated power, swap activity and pressure. Stop on monitor loss or four seconds of stale data after startup. Check other established connections and running identity each sampling cycle. Brief peaks and transient clients can escape sampling.
+- **Release** uses Ollama's idle expiry. Require consecutive empty observations spanning at least three seconds after a verified load, with no resource warning, available RAM within 1 GiB and free VRAM within 512 MiB below baseline or better, and no net swap growth. These are conservative acceptance tolerances chosen for this test. Any reappearance during verification fails cleanup. A fault or interruption closes the client, preserves evidence and leaves ambiguous release unverified.
+
+An overall pass requires every check. Keep incomplete evidence after a crash. Review the previous boot and current kernel journal after a reboot. Only the owner runs the manual command in the [terminal instructions](../README.md#phase-1--one-manual-cold-request).
+
 ## Final handoff
 
 Write one tested profile in configs/qwen4.toml and a self-contained AI-Context.md of about 300–500 words. Include the following.

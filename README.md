@@ -1,25 +1,64 @@
 # BenchmarkQwen435BA3b
 
-Local Ollama benchmarking on Ubuntu for `qwen4:35b-a3b`. This repository already has Git history and an upstream branch. Work directly from its root.
+Local Ollama benchmarking on Ubuntu for `qwen4:35b-a3b`. Which settings should an application use on this PC, and when should it change strategy? See the [current evidence](docs/state.md) and [experiment protocol](docs/protocol.md).
 
-Which settings should a program use with my local Qwen 4 installation, and when should it change strategy?
+## Phase 0
 
-This starter contains instructions and an experiment plan. It has no executable runner or Qwen 4 results yet. Start with [project state](docs/state.md) and [test protocol](docs/protocol.md). The first task for Codex is below. Replace this introduction and the initial prompt with verified setup and usage commands once implemented.
+Use Python 3.11 or newer from the repository root. The CLI uses the standard library. Run the fixture tests and preview one proposed smoke request fully offline.
 
-## First Codex session
-
-```text
-Work locally in the existing VS Code workspace ~/Projects/BenchmarkQwen435BA3b. Read AGENTS.md, docs/state.md and docs/protocol.md. Check git rev-parse --show-toplevel, git status --short --branch and git remote -v before editing. The repository is already initialized with main tracking origin/main. Preserve its history, branch, remote and existing work. Do not initialize, clone, rename or nest a repository. If the root is wrong, stop and tell me. Complete phase 0 only. My end goal is a validated default for local qwen4:35b-a3b, practical operating limits and a short, standalone AI-Context.md for developing any application on this machine.
-
-Inspect ~/Projects/BenchmarkQwen3827B read-only if accessible. Compare its CLI, preflight, model assumptions, sampler, recovery, scoring and tests to this protocol. Identify specific files worth reusing, what must change, and what to leave behind. Record the source revision. If unavailable, state that and proceed with the minimal independent preflight.
-
-Use one Python package in src/llmbench, one CLI, pyproject.toml and tests/. Keep generated output in .local/. Implement a small read-only preflight and an offline dry run for one proposed smoke request. Test with fixtures, including failure paths. Run the offline tests. Run preflight only if this is my actual Ubuntu desktop and the local Ollama endpoint is available. If it is a different machine, give me the exact local command. Check the full local digest against the previously observed prefix 2590105c1e3f, discover supported thinking controls and distinguish weight quantization from KV cache settings. Report observed vs unknown values, anything that blocks a first load, and a concise plan to reuse the existing protections before inference. Update docs/state.md. Review git status. No inference, pulls, model changes, sudo, service changes, commits or pushes in this iteration. Stop after phase 0.
+```bash
+PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+PYTHONPATH=src python3 -B -m llmbench dry-run
 ```
 
-## Next Codex session
+On the target Ubuntu desktop, collect one inventory with the system Ollama service already running.
 
-```text
-Read AGENTS.md and docs/state.md. Inspect the latest relevant local run if present. Explain what passed, what failed and what remains unknown. Choose the smallest experiment that can change the next decision. State the single variable, controls, pass criteria, resource limits, maximum calls, estimated duration and stop conditions before execution. Implement only what this step needs. Run offline tests and show the dry run. Unless I already authorized that exact batch, stop before inference and give the exact command. Update the state after analysis. Do not advance to another batch automatically.
+```bash
+PYTHONPATH=src timeout 45s python3 -B -m llmbench preflight
+```
+
+Preflight checks the service and loopback listener, then reads only `/api/version`, `/api/tags`, `/api/show` and `/api/ps` at `127.0.0.1:11434`. It checks the pinned build and proposed thinking control, samples local resources and checks journal visibility. It prints JSON and saves a unique `.local/preflight-<id>.json`. Null or absent measurements are unknown. Check `settings_source` before interpreting configured defaults.
+
+Exit status 0 means the inventory checks passed. A nonzero status calls for review of the blockers or command error. Both commands keep inference disabled. The dry run only prints the proposed request and expected answer.
+
+## Phase 1 · One manual cold request
+
+Close VS Code, Chrome, Open WebUI and other Ollama clients, including background jobs that might send requests. Keep the existing Ollama service running. Use an Ubuntu terminal. The standard library is sufficient, so the system Python works without a virtual environment.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b
+PYTHONPATH=src timeout 45s python3 -B -m llmbench preflight
+PYTHONPATH=src python3 -B -m llmbench dry-run
+```
+
+Check for an empty `inventory_blockers` list, zero loaded models and adequate headroom. Resolve warnings before proceeding. The next command authorizes **one real request**. It repeats preflight under a lock, screens the journal and requires a healthy independent sample before dispatch.
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench smoke --run-once
+```
+
+Allow about seven minutes plus final evidence writes. Cold-load duration is unknown. The chat deadline is 300 seconds. A five-second idle expiry provides time to observe placement. The runner allows 45 seconds after the stream for release and memory recovery. The overall deadline is 420 seconds. See [the controls and scoring rules](docs/protocol.md#phase-1-manual-smoke-test).
+
+Press **Ctrl+C once** and let the command finish recording the interruption. A disconnected request may still be active on the service. The benchmark relies on Ollama's idle expiry and sends no separate unload. An unverified release or incomplete record blocks another smoke run. Keep the evidence and investigate any failure before more inference.
+
+### Review
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b
+PYTHONPATH=src python3 -B -m llmbench review
+ls -td .local/smoke-*/
+```
+
+The review command prints the latest directory and result, or the last events if interrupted. Each run stores the plan, boot and source hashes in `manifest.json`, preflight in `inventory.json`, synchronized observations and request boundaries in `events.jsonl`, and the final outcome in `result.json` when available. `response.correct`, `load_observed`, `release` and `status` answer different questions. A nonzero exit indicates a failed, blocked or incomplete check. Treat output and logs as untrusted local data.
+
+After a failure, inspect current service and kernel logs. After an unexpected restart, first preserve the run directory and inspect the previous boot and current boot before further work. Journal retention determines what is available.
+
+```bash
+journalctl --list-boots --no-pager
+journalctl -b -1 -k -n 250 --no-pager
+journalctl -b -1 -u ollama.service -n 200 --no-pager
+journalctl -b 0 -k -p warning --no-pager
+journalctl -b 0 -u ollama.service -n 100 --no-pager
 ```
 
 ## File ownership

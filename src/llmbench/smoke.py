@@ -1,0 +1,242 @@
+"""Supervise exactly one cold request and observe Ollama's idle expiry."""
+
+import json
+import multiprocessing
+import os
+import time
+
+from . import desktop, evidence, monitor
+from .chat import Chat
+from .profile import OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE, smoke_preview
+
+
+def validate(report):
+    problems = list(report["inventory_blockers"])
+    problems.extend(w for w in report["warnings"] if w.endswith(" warning"))
+    model = report["ollama"] or {}
+    if (model.get("version") != "0.40.21" or model.get("weight_quantization") != "Q4_K_M"
+            or model.get("template_sha256") != TEMPLATE or model.get("loaded_count") != 0):
+        problems.append("Ollama build, weights, template or idle state differs from Phase 0")
+    settings = report["service"]["settings"]
+    if settings.get("OLLAMA_KV_CACHE_TYPE") != "q4_0" or settings.get("OLLAMA_NO_CLOUD") != "1":
+        problems.append("KV cache or local-only configuration differs from Phase 0")
+    host = report["desktop"]
+    if "7900X3D" not in (host["cpu"] or "") or host["bios"] != "4.43":
+        problems.append("Unexpected CPU or BIOS")
+    if problems:
+        raise RuntimeError(" / ".join(problems))
+
+
+def initial_caps(host):
+    caps = {"cpu": host["cpu_stop_c"]}
+    for device in (host["dedicated"], host["integrated"]):
+        for label, limit in device["stop_c"].items():
+            caps[device["pci"], label] = limit
+    return caps
+
+
+def readings(sample):
+    mem = sample["memory"]
+    gpu = sample["dedicated"]
+    return {
+        "available_ram_bytes": mem["MemAvailable_bytes"],
+        "free_vram_bytes": gpu["vram_free_bytes"],
+        "swap_used_bytes": mem["SwapTotal_bytes"] - mem["SwapFree_bytes"],
+        "swap_in_pages": mem["pswpin_pages"], "swap_out_pages": mem["pswpout_pages"],
+        "psi_full_avg10_pct": mem["psi_full_avg10_pct"], "cpu_c": sample["cpu_max_c"],
+        "gpu_w": gpu.get("power_w"), "gpu_busy_pct": gpu["busy_pct"],
+        "gtt_bytes": gpu["gtt_used_bytes"], "igpu_c": sample["integrated"]["temperature_c"]["edge"],
+        **{f"gpu_{k}_c": v for k, v in gpu["temperature_c"].items()},
+    }
+
+
+def recovered(before, after):
+    return (after["available_ram_bytes"] >= before["available_ram_bytes"] - desktop.GIB
+            and after["free_vram_bytes"] >= before["free_vram_bytes"] - desktop.GIB // 2
+            and after["swap_used_bytes"] <= before["swap_used_bytes"])
+
+
+def resource_changes(result):
+    baseline = result["baseline"]
+    return {
+        "peak_ram_available_drop_bytes": baseline["available_ram_bytes"] - result["min"]["available_ram_bytes"],
+        "peak_vram_increase_bytes": baseline["free_vram_bytes"] - result["min"]["free_vram_bytes"],
+        "peak_swap_increase_bytes": result["max"]["swap_used_bytes"] - baseline["swap_used_bytes"],
+        "remaining_ram_drop_bytes": baseline["available_ram_bytes"] - result["last"]["available_ram_bytes"],
+        "remaining_vram_increase_bytes": baseline["free_vram_bytes"] - result["last"]["free_vram_bytes"],
+    }
+
+
+def observe(result, packet):
+    result["diagnostics"].extend(packet.get("events", []))
+    if packet["faults"]:
+        result["stop_sample"] = packet
+    try:
+        sample = readings(packet["hardware"])
+    except (TypeError, KeyError) as error:
+        raise RuntimeError(" / ".join(packet["faults"]) or "Incomplete telemetry") from error
+    if not result["samples"]:
+        result["baseline"] = sample
+    result["samples"] += 1
+    result["last"] = sample
+    for name, value in sample.items():
+        if value is not None:
+            result["min"][name] = min(result["min"].get(name, value), value)
+            result["max"][name] = max(result["max"].get(name, value), value)
+    if packet.get("model"):
+        result["load_observed"] = True
+        result["model"] = packet["model"]
+    if packet["faults"]:
+        raise RuntimeError(" / ".join(packet["faults"]))
+    return sample
+
+
+class Watchdog:
+    def __init__(self, caps):
+        ctx = multiprocessing.get_context("spawn")
+        self.port = ctx.RawValue("i", 0)
+        self.pipe, child = ctx.Pipe()
+        self.process = ctx.Process(target=monitor.sample_loop, daemon=True,
+                                   args=(child, self.port, os.getpid(), caps))
+        self.process.start()
+        child.close()
+        self.deadline = time.monotonic() + 12
+
+    def next(self, record):
+        if time.monotonic() >= self.deadline:
+            raise TimeoutError("Stale watchdog")
+        if not self.pipe.poll(0.05):
+            if not self.process.is_alive():
+                raise RuntimeError("Watchdog lost")
+            return None
+        try:
+            packet = self.pipe.recv()
+        except EOFError:
+            raise RuntimeError("Watchdog disconnected") from None
+        record.event("sample", **packet)
+        if packet["faults"]:
+            return packet
+        self.deadline = packet["monotonic"] + 4
+        if time.monotonic() >= self.deadline or not self.process.is_alive():
+            raise RuntimeError("Lost or stale watchdog")
+        return packet
+
+    def close(self):
+        self.pipe.close()
+        self.process.join(1)
+        if self.process.is_alive():
+            self.process.terminate()
+            self.process.join(1)
+
+
+def supervise(plan, record, result, watcher):
+    packet = None
+    while packet is None:
+        packet = watcher.next(record)
+    observe(result, packet)
+    if packet["model"] or any(w.endswith(" warning") for w in packet["warnings"]):
+        raise RuntimeError("Loaded model or resource warning before dispatch")
+    client = Chat(plan, watcher.port)
+    result["release"] = "unverified"
+    record.event("request_started")
+    print("Sending one chat request. Ctrl+C cancels the client.", flush=True)
+    deadline = time.monotonic() + REQUEST_SECONDS
+    try:
+        client.thread.start()
+        while client.thread.is_alive():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Request deadline exceeded")
+            packet = watcher.next(record)
+            if packet:
+                observe(result, packet)
+    finally:
+        if client.thread.is_alive():
+            client.cancel()
+        if not client.thread.is_alive():
+            result["response"] = client.stats
+            record.event("request_ended", response=client.stats, error=client.error)
+    if client.error:
+        raise RuntimeError(client.error)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Request deadline exceeded")
+
+    print("Stream complete. Checking idle expiry and memory recovery.", flush=True)
+    ended = time.monotonic()
+    clean_since = None
+    empty_seen = False
+    while time.monotonic() < ended + RELEASE_SECONDS:
+        packet = watcher.next(record)
+        if packet is None:
+            continue
+        sample = observe(result, packet)
+        if packet["monotonic"] < ended:
+            continue
+        if packet["model"]:
+            if empty_seen:
+                raise RuntimeError("Model reappeared during cleanup")
+            continue
+        empty_seen = True
+        if not result["load_observed"]:
+            raise RuntimeError("Never verified running model placement")
+        if not recovered(result["baseline"], sample) or any(
+                w.endswith(" warning") for w in packet["warnings"]):
+            clean_since = None
+            continue
+        if clean_since is None:
+            clean_since = packet["monotonic"]
+        if packet["monotonic"] - clean_since >= 3:
+            result["release"] = "verified"
+            result["recovery_s"] = time.monotonic() - ended
+            return
+    raise TimeoutError("Release or memory recovery unverified")
+
+
+def check_answer(response):
+    if response["reasoning_seen"]:
+        raise RuntimeError("Reasoning despite think=false")
+    if response["done_reason"] != "stop" or not 0 < response["generation_tokens"] < OUTPUT:
+        raise RuntimeError("Incomplete answer or invalid generation count")
+    if not response["correct"]:
+        raise RuntimeError("Incorrect or empty visible answer")
+
+
+def run(preflight):
+    plan = smoke_preview()
+    plan["offline"] = False
+    with evidence.locked():
+        record = evidence.Record(plan)
+        result = {"run_id": record.path.name, "status": "failed", "load_observed": False,
+                  "release": "not requested", "response": None, "samples": 0,
+                  "min": {}, "max": {}, "diagnostics": []}
+        watcher = None
+        started = time.monotonic()
+        try:
+            report = preflight()
+            evidence.save(record.path / "inventory.json", report)
+            validate(report)
+            watcher = Watchdog(initial_caps(report["desktop"]))
+            supervise(plan, record, result, watcher)
+            check_answer(result["response"])
+            result["status"] = "passed"
+        except KeyboardInterrupt:
+            result.update(status="interrupted", reason="Operator interruption")
+        except Exception as exc:
+            result["reason"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            if watcher:
+                watcher.close()
+            if result["release"] != "not requested":
+                result["resource_changes"] = resource_changes(result)
+            if result["release"] == "unverified":
+                # A fast server failure can fall between two watchdog samples.
+                try:
+                    journal = monitor.Journal()
+                    journal.start = started
+                    tail = []
+                    journal.poll(tail)
+                    result["failure_journal"] = tail
+                except Exception as error:
+                    result["journal_error"] = str(error)
+            evidence.save(record.path / "result.json", result)
+        print(json.dumps(result, indent=2))
+        return int(result["status"] != "passed")
