@@ -32,7 +32,7 @@ Review the previous project's default protections against the actual code. Start
 | Signal | Warning | Stop immediately |
 | --- | ---: | ---: |
 | Available RAM | ≤ 6 GiB | ≤ 4 GiB |
-| Free dedicated VRAM | ≤ 3 GiB | ≤ 2 GiB |
+| Free dedicated VRAM | ≤ 2.5 GiB | ≤ 2 GiB |
 | GPU edge / junction / memory | ≥ 80 / 100 / 90 °C | ≥ 90 / 105 / 100 °C |
 | iGPU edge | ≥ 85 °C | ≥ 95 °C |
 | Memory PSI full avg10 | ≥ 5% | ≥ 20% |

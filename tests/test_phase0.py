@@ -247,6 +247,16 @@ class DesktopTests(unittest.TestCase):
             snap = desktop.sample(faults, warnings, {})
             self.assertEqual(faults + warnings, [])
             self.assertEqual(snap["dedicated"]["power_w"], 50)
+            base = "bus/pci/devices/0000:03:00.0/"
+            self.write(base + "mem_info_vram_used", str(int(21.5 * desktop.GIB)))
+            faults, warnings = [], []
+            desktop.sample(faults, warnings, {})
+            self.assertEqual(faults, [])
+            self.assertEqual(warnings, ["Free VRAM warning"])
+            self.write(base + "mem_info_vram_used", str(int(22.5 * desktop.GIB)))
+            faults, warnings = [], []
+            desktop.sample(faults, warnings, {})
+            self.assertIn("Free VRAM critical", faults)
             self.write("pressure/memory", "full avg10=5.00 avg60=2.00")
             self.write("meminfo", "MemAvailable: 6291456 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
             desktop.sample(faults, warnings, {})

@@ -1,10 +1,25 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-18 · Phase 1 software prepared. Awaiting the owner's manual test.** Zero Qwen 4 inference calls so far. Live placement, load time, useful context, output quality, stability and release are unknown. No validated profile exists.
+**2026-12-18 · Phase 1 first load attempted and stopped.** One live smoke request started, but the watchdog reached the sustained Free VRAM stop before a response and complete `/api/ps` placement observation. Answer quality, useful context, repeatability and release remain unknown. No validated profile exists.
 
 ## Phase 1 decision
 
 Can the existing build complete one cold exact-answer task within the [resource and recovery gates](protocol.md#phase-1-manual-smoke-test)? Preserve automatic placement and the existing backend. A large on-disk embedding table may be mapped or lazily read. Compare Ollama accounting with actual free VRAM, available RAM, swap and logged offload decisions.
+
+## Phase 1 first test
+
+Run `smoke-20261218T183018.130166Z-00a729c3` used the pinned `qwen4:35b-a3b` digest, Ollama 0.40.21 and the one-request 4,096-context plan. The result was `failed`:
+
+- The server started the llama process and loaded the ROCm backend. Ollama reported 42/42 repeating/output layers offloaded, a 20.6955 GiB ROCm model buffer and a 13.428 GiB lazy-read CPU-mapped embedding tensor. This is strong evidence that substantial loading occurred, but `/api/ps` never produced a verified placement row for the complete request, so `load_observed` remains `false`.
+- Free VRAM fell from 23.426 GiB at baseline to 2.988 GiB at the minimum. Available RAM fell by 181 MiB, with no swap activity. Edge/junction/memory temperatures remained 32/37/45 °C and CPU temperature reached 55.25 °C; none approached the protection limits.
+- The independent watchdog issued Free VRAM warnings for three consecutive samples and stopped at 6683.310 monotonic seconds. The chat thread ended after 3.749 s with `RemoteDisconnected: Remote end closed connection without response`; no visible text, reasoning or token metrics were received.
+- Answer correctness is unknown, not failed: `response.correct` is `null`. Cleanup and idle release are unverified, and no repeat or warm result exists.
+
+The result does not prove an Ollama crash or a GPU/OOM failure. It showed that the original 3 GiB warning gate was crossed during a cold load.
+
+The Free VRAM warning threshold has been reduced from 3 GiB to 2.5 GiB. The critical stop remains at 2 GiB, so the watchdog has a distinct warning tier below 2.5 GiB and a critical tier below 2 GiB. The three-consecutive-sample warning stop and all other protections remain unchanged. This boundary change is being prepared for one new owner-run smoke test only.
+
+Next action: run the offline suite and dry run, then follow the manual commands below. Stop on ambiguous recovery or any fault; do not retry automatically.
 
 The CLI now has a locked one-shot runner, independent sampler, monotonic journal polling, bounded socket cancellation, passive expiry verification and durable per-run evidence. The historical CPU limit was found in `scripts/suites/qwen_bios443.py` at the revision below and is enforced at 85 °C. The CPU manufacturer's published maximum is 89 °C. [AMD 7900X3D specifications](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-9-7900x3d.html)
 

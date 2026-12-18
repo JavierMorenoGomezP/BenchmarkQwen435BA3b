@@ -150,7 +150,7 @@ def sample(blockers, warnings, caps, *, inventory=False):
 
     for key, value, breached, warn, stop in (
         ("Available RAM", mem["MemAvailable_bytes"], le, 6 * GIB, 4 * GIB),
-        ("Free VRAM", dedicated["vram_free_bytes"], le, 3 * GIB, 2 * GIB),
+        ("Free VRAM", dedicated["vram_free_bytes"], le, int(2.5 * GIB), 2 * GIB),
         ("Memory PSI", mem["psi_full_avg10_pct"], ge, 5, 20),
     ):
         if value is None:
