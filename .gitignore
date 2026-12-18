@@ -1,0 +1,33 @@
+# All generated benchmark output belongs here
+/.local/
+/results/
+/diagnostics/
+/thermal-test/
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.tar
+*.tar.gz
+*.zip
+*.jsonl.gz
+*.env
+.env.*
+!.env.example
+*.local.toml
+# Python and tools
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+.idea/
+.vscode/
+.DS_Store
