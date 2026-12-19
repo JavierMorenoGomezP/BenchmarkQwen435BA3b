@@ -8,11 +8,14 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from . import desktop, monitor
 
 ROOT = Path(".local")
+RESOLUTION_SECONDS = 60
+MAX_SWAP_IN_BYTES = 1024**2
 
 
 def sync_dir(path):
@@ -100,3 +103,87 @@ def review():
         for line in timeline.read_text(errors="replace").splitlines()[-3:]:
             print(line)
     return 1
+
+
+def resolve_unverified():
+    from . import smoke
+
+    history = runs()
+    if not history:
+        return "No smoke attempts recorded."
+    path = history[-1]
+    result_path = path / "result.json"
+    if not result_path.exists():
+        return "Latest attempt is incomplete; do not resolve it."
+    result = json.loads(result_path.read_text())
+    if result.get("release") != "unverified":
+        return "Latest attempt has no unresolved release."
+    manifest = path / "manifest.json"
+    if not manifest.exists():
+        return "Latest attempt has no manifest."
+    plan = json.loads(manifest.read_text())
+    if plan["boot"] != monitor.boot_id():
+        return "Boot changed; inspect previous and current boot journals."
+    if not result.get("baseline"):
+        return "Attempt has no resource baseline; cleanup cannot be verified."
+    caps = {}
+    initial_swap_pages = None
+    last_swap_used = None
+    swap_in_bytes = 0
+    page_size = os.sysconf("SC_PAGE_SIZE")
+    stable_since = None
+    while True:
+        now = time.monotonic()
+        if monitor.boot_id() != plan["boot"]:
+            return "Boot changed during recovery review."
+        if monitor.ollama.models("/api/ps"):
+            return "Model is still loaded; cleanup is unresolved."
+        try:
+            monitor.check_clients(SimpleNamespace(value=-1))
+        except RuntimeError as error:
+            return f"Client state is not clear: {error}"
+        faults, warnings = [], []
+        host = desktop.sample(faults, warnings, caps)
+        if faults or warnings:
+            return f"Resource recovery is not clean: {' / '.join(faults + warnings)}"
+        sample = smoke.readings(host)
+        if not smoke.headroom_recovered(result["baseline"], sample):
+            return "RAM or VRAM headroom has not recovered to the recorded baseline tolerance."
+        swap_pages = (sample["swap_in_pages"], sample["swap_out_pages"])
+        if initial_swap_pages is None:
+            initial_swap_pages = swap_pages
+        swap_in_pages = swap_pages[0] - initial_swap_pages[0]
+        if swap_in_pages < 0:
+            return "Swap-in counter changed unexpectedly; recovery remains unresolved."
+        if swap_pages[1] != initial_swap_pages[1]:
+            return "Swap-out observed; recovery remains unresolved."
+        swap_in_bytes = swap_in_pages * page_size
+        if swap_in_bytes > MAX_SWAP_IN_BYTES:
+            return "Swap-in exceeded the 1 MiB recovery allowance."
+        if last_swap_used is not None and sample["swap_used_bytes"] > last_swap_used:
+            return "Swap use increased; recovery remains unresolved."
+        if stable_since is None:
+            stable_since = now
+        last_swap_used = sample["swap_used_bytes"]
+        if now - stable_since >= RESOLUTION_SECONDS:
+            break
+        time.sleep(min(1, max(0, RESOLUTION_SECONDS - (time.monotonic() - stable_since))))
+    if monitor.boot_id() != plan["boot"]:
+        return "Boot changed during recovery review."
+    swap_used = sample["swap_used_bytes"]
+    result["release"] = "reviewed-idle"
+    result["resolution"] = {
+        "method": "post-failure stable-idle review; not a passing inference or verified full release",
+        "stable_observation_seconds": RESOLUTION_SECONDS,
+        "boot_unchanged": True,
+        "model_loaded": False,
+        "ram_vram_headroom_recovered": True,
+        "psi_below_warning": True,
+        "swap_out_observed": False,
+        "swap_in_bytes": swap_in_bytes,
+        "swap_in_limit_bytes": MAX_SWAP_IN_BYTES,
+        "swap_used_nonincreasing": True,
+        "residual_swap_used_bytes": swap_used,
+    }
+    save(result_path, result)
+    return f"Marked {path.name} reviewed-idle; inference remains failed and residual swap is recorded."

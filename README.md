@@ -49,6 +49,15 @@ PYTHONPATH=src python3 -B -m llmbench review
 ls -td .local/smoke-*/
 ```
 
+After reviewing evidence, explicitly resolve an unverified failed run only after the
+60-second stable-idle check in [the protocol](docs/protocol.md#resolving-a-stopped-attempt).
+It allows up to 1 MiB swap-in but requires zero swap-out, records residual swap, and
+does not change the failed inference result:
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench review --resolve
+```
+
 The review command prints the latest directory and result, or the last events if interrupted. Each run stores the plan, boot and source hashes in `manifest.json`, preflight in `inventory.json`, synchronized observations and request boundaries in `events.jsonl`, and the final outcome in `result.json` when available. `response.correct`, `load_observed`, `release` and `status` answer different questions. A nonzero exit indicates a failed, blocked or incomplete check. Treat output and logs as untrusted local data.
 
 After a failure, inspect current service and kernel logs. After an unexpected restart, first preserve the run directory and inspect the previous boot and current boot before further work. Journal retention determines what is available.

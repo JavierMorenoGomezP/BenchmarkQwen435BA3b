@@ -51,9 +51,13 @@ def readings(sample):
 
 
 def recovered(before, after):
-    return (after["available_ram_bytes"] >= before["available_ram_bytes"] - desktop.GIB
-            and after["free_vram_bytes"] >= before["free_vram_bytes"] - desktop.GIB // 2
+    return (headroom_recovered(before, after)
             and after["swap_used_bytes"] <= before["swap_used_bytes"])
+
+
+def headroom_recovered(before, after):
+    return (after["available_ram_bytes"] >= before["available_ram_bytes"] - desktop.GIB
+            and after["free_vram_bytes"] >= before["free_vram_bytes"] - desktop.GIB // 2)
 
 
 def resource_changes(result):

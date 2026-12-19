@@ -37,7 +37,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Local Ollama benchmark")
     parser.add_argument("action", choices=("dry-run", "preflight", "smoke", "review"))
     parser.add_argument("--run-once", action="store_true", help="Authorize one real smoke request")
+    parser.add_argument("--resolve", action="store_true",
+                        help="Resolve an unverified release after journal and recovery review")
     args = parser.parse_args(argv)
+    if args.resolve and args.action != "review":
+        parser.error("--resolve is only valid with review")
     if (args.action == "smoke") != args.run_once:
         parser.error("Use smoke --run-once for one inference request")
     if args.action == "dry-run":
@@ -46,6 +50,9 @@ def main(argv=None):
     if not Path("src/llmbench/__main__.py").is_file() or not Path("docs/protocol.md").is_file():
         parser.error("Run from the benchmark repository root")
     if args.action == "review":
+        if args.resolve:
+            print(evidence.resolve_unverified())
+            return 0
         return evidence.review()
     if args.action == "smoke":
         previous = {sig: signal.signal(sig, interrupt)

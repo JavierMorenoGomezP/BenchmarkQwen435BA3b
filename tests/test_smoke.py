@@ -279,11 +279,57 @@ class Run(unittest.TestCase):
             smoke.run(inventory)
         self.conn.request.assert_called_once()
 
-    def test_unverified_release(self):
+    def test_unverified_release_requires_stable_idle_and_records_residual_swap(self):
         with patch.object(smoke, "RELEASE_SECONDS", 0):
             result = self.run_cli()
         self.assertEqual(result["release"], "unverified")
         self.assertTrue(result["response"]["correct"])
+
+        path, = evidence.runs()
+        swapped = hardware()
+        swapped["memory"]["SwapTotal_bytes"] = 8 * desktop.GIB
+        swapped["memory"]["SwapFree_bytes"] = 8 * desktop.GIB - 283 * 1024**2
+        swapped_out = hardware()
+        swapped_out["memory"]["pswpout_pages"] = 1
+        with patch.object(monitor, "boot_id", return_value="testboot"), \
+             patch.object(monitor.ollama, "models", return_value=[]), \
+             patch.object(monitor, "check_clients"), \
+             patch.object(evidence, "RESOLUTION_SECONDS", 5), \
+             patch.object(desktop, "sample", side_effect=[swapped, swapped_out]):
+            unresolved = evidence.resolve_unverified()
+        self.assertIn("Swap-out observed", unresolved)
+        self.assertEqual(json.loads((path / "result.json").read_text())["release"], "unverified")
+
+        swap_in_pages = evidence.MAX_SWAP_IN_BYTES // os.sysconf("SC_PAGE_SIZE") + 1
+        excessive_swap_in = hardware()
+        excessive_swap_in["memory"]["pswpin_pages"] = swap_in_pages
+        with patch.object(monitor, "boot_id", return_value="testboot"), \
+             patch.object(monitor.ollama, "models", return_value=[]), \
+             patch.object(monitor, "check_clients"), \
+             patch.object(evidence, "RESOLUTION_SECONDS", 5), \
+             patch.object(desktop, "sample", side_effect=[swapped, excessive_swap_in]):
+            unresolved = evidence.resolve_unverified()
+        self.assertIn("exceeded the 1 MiB", unresolved)
+        self.assertEqual(json.loads((path / "result.json").read_text())["release"], "unverified")
+
+        bounded_swap_in = hardware()
+        bounded_swap_in["memory"]["SwapTotal_bytes"] = swapped["memory"]["SwapTotal_bytes"]
+        bounded_swap_in["memory"]["SwapFree_bytes"] = swapped["memory"]["SwapFree_bytes"]
+        bounded_swap_in["memory"]["pswpin_pages"] = 64
+        with patch.object(monitor, "boot_id", return_value="testboot"), \
+             patch.object(monitor.ollama, "models", return_value=[]), \
+             patch.object(monitor, "check_clients"), \
+             patch.object(evidence, "RESOLUTION_SECONDS", 1.1), \
+             patch.object(desktop, "sample", side_effect=[swapped, bounded_swap_in, bounded_swap_in]):
+            resolution = evidence.resolve_unverified()
+        self.assertIn("reviewed-idle", resolution)
+        resolved = json.loads((path / "result.json").read_text())
+        self.assertEqual(resolved["status"], "failed")
+        self.assertEqual(resolved["release"], "reviewed-idle")
+        self.assertEqual(resolved["resolution"]["residual_swap_used_bytes"], 283 * 1024**2)
+        self.assertEqual(resolved["resolution"]["swap_in_bytes"], 64 * os.sysconf("SC_PAGE_SIZE"))
+        with evidence.locked():
+            pass
 
     def test_timeout_and_monitor_loss_cancel_active_stream(self):
         for failure in (TimeoutError("timeout"), RuntimeError("watchdog lost"), KeyboardInterrupt()):
