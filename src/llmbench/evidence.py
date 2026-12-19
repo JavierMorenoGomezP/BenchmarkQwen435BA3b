@@ -41,15 +41,27 @@ def runs():
     return sorted(ROOT.glob("smoke-*"), key=lambda path: path.name)
 
 
+def passing_smoke(plan):
+    """Find a completed, matching cold run under the same evidence lock."""
+    for path in reversed(runs()):
+        result = json.loads((path / "result.json").read_text())
+        if (result.get("status") == "passed" and result.get("release") == "verified"
+                and result.get("load_observed") and (result.get("response") or {}).get("correct")):
+            manifest = json.loads((path / "manifest.json").read_text())
+            if manifest["plan"] == {**plan, "offline": False}:
+                return path.name
+    raise RuntimeError("No matching verified cold smoke pass for repeatability")
+
+
 @contextmanager
-def locked():
+def locked(*, review=False):
     ROOT.mkdir(exist_ok=True)
     with (ROOT / "smoke.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another smoke test holds the run lock") from None
-        for path in runs():
+        for path in ([] if review else runs()):
             result = path / "result.json"
             if not result.exists() or json.loads(result.read_text())["release"] == "unverified":
                 raise RuntimeError(f"Unresolved attempt {path}. Inspect evidence and logs before further work")
@@ -106,6 +118,11 @@ def review():
 
 
 def resolve_unverified():
+    with locked(review=True):
+        return _resolve_unverified()
+
+
+def _resolve_unverified():
     from . import smoke
 
     history = runs()
@@ -126,16 +143,32 @@ def resolve_unverified():
         return "Boot changed; inspect previous and current boot journals."
     if not result.get("baseline"):
         return "Attempt has no resource baseline; cleanup cannot be verified."
+    if plan["plan"].get("engine") == "llama.cpp":
+        rows = (json.loads(row) for row in (path / "events.jsonl").read_text().splitlines())
+        worker = [(row["event"], row.get("pid")) for row in rows
+                  if row["event"] in ("worker_started", "worker_exited")]
+        if (len(worker) != 2 or not worker[0][1]
+                or worker != [("worker_started", worker[0][1]), ("worker_exited", worker[0][1])]):
+            return "Owned worker exit unverified. Inspect server.log and events.jsonl."
     caps = {}
+    journal = monitor.Journal()
     initial_swap_pages = None
     last_swap_used = None
     swap_in_bytes = 0
     page_size = os.sysconf("SC_PAGE_SIZE")
     stable_since = None
+    previous = None
     while True:
         now = time.monotonic()
+        if previous is not None and now - previous >= 4:
+            return "Stale recovery observation."
+        previous = now
         if monitor.boot_id() != plan["boot"]:
             return "Boot changed during recovery review."
+        events = []
+        journal.poll(events)
+        if any(event["fatal"] for event in events):
+            return "Journal fault during recovery review."
         if monitor.ollama.models("/api/ps"):
             return "Model is still loaded; cleanup is unresolved."
         try:

@@ -1,0 +1,374 @@
+"""Synthetic fixtures only. No server, model files or live endpoint required."""
+
+import hashlib
+import io
+import json
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from llmbench import chat, desktop, evidence, llama, monitor, profile, smoke
+from llmbench.__main__ import main, preflight
+from test_smoke import inventory, packet
+
+
+LOG = """add: tensor per_layer_token_embd.weight (size = 9999 MiB) lazy read enabled
+load_tensors: offloaded 35/42 layers to GPU
+load_tensors:   CPU_Mapped model buffer size = 9999.95 MiB
+load_tensors:        ROCm0 model buffer size = 18000.10 MiB
+"""
+
+
+def stream(model="qwen4-35b-a3b-q4-k-m", delta=None, end=True):
+    rows = [
+        {"choices": [{"delta": delta or {"content": "42"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 25, "completion_tokens": 2},
+         "timings": {"prompt_n": 25, "predicted_n": 2, "prompt_ms": 100, "predicted_ms": 50}},
+    ]
+    data = "".join("data: " + json.dumps(dict(row, model=model)) + "\n\n" for row in rows)
+    response = io.BytesIO((data + ("data: [DONE]\n\n" if end else "")).encode())
+    response.status = 200
+    return response
+
+
+class Standalone(unittest.TestCase):
+    def setUp(self):
+        Path(".local").mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=".local")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.enterContext(patch.object(evidence, "ROOT", self.root))
+        self.output = io.StringIO()
+        self.enterContext(redirect_stdout(self.output))
+
+    def test_preview_offline(self):
+        with patch("subprocess.run") as run, patch("socket.socket") as sock:
+            self.assertEqual(main(["dry-run", "--engine", "llama.cpp"]), 0)
+            run.assert_not_called()
+            sock.assert_not_called()
+        plan = json.loads(self.output.getvalue())
+        cmd = plan["command"]
+        self.assertIn("--offline", cmd)
+        self.assertEqual(cmd[cmd.index("--spec-type") + 1], "none")
+        self.assertEqual(cmd[cmd.index("-ot") + 1], "per_layer_token_embd=CPU")
+        self.assertEqual(cmd[cmd.index("-c") + 1], "4096")
+        self.assertEqual(cmd[cmd.index("-ngl") + 1], "35")
+        path = cmd[cmd.index("-m") + 1]
+        self.assertEqual(path, "/usr/share/ollama/.ollama/models/blobs/sha256-" + profile.MODEL_LAYER)
+        self.assertEqual(plan["gguf_sha256"], {path: profile.MODEL_LAYER})
+        self.assertNotEqual(profile.MODEL_LAYER, profile.DIGEST)
+        self.assertEqual(plan["body"]["max_tokens"], 512)
+        self.assertEqual(plan["max_chat_requests"], 1)
+
+    def test_optional_shards_are_separate_and_shared(self):
+        self.assertEqual(main(["dry-run", "--engine", "llama.cpp", "--weights", "ud-iq4-xs"]), 0)
+        plan = json.loads(self.output.getvalue())
+        self.assertEqual(len(plan["gguf_sha256"]), 2)
+        for path in plan["gguf_sha256"]:
+            self.assertEqual(Path(path).parent, profile.MODEL_STORE / "gguf" / "UD-IQ4_XS")
+        with self.assertRaisesRegex(ValueError, "Unexpected llama.cpp"):
+            chat.receive_llama(stream(), plan, chat.Chat(plan, None).stats, time.monotonic())
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            main(["dry-run", "--weights", "ud-iq4-xs"])
+
+    def test_installed_tag_required_before_hashing(self):
+        service = dict(inventory()["service"], verified_listener=True)
+        with patch.object(desktop, "service", return_value=service), \
+             patch.object(desktop, "snapshot", return_value={}), \
+             patch.object(llama, "inventory") as scan, \
+             patch.object(llama.ollama, "inventory", return_value={"weight_quantization": "Q8_0"}):
+            report = preflight("llama.cpp")
+        scan.assert_not_called()
+        self.assertTrue(report["inventory_blockers"])
+        self.assertIn("skipped", report["llama.cpp"])
+
+    def test_installed_layer_is_hashed_in_place_without_fallback(self):
+        blob = b"GGUF fixture"
+        digest = hashlib.sha256(blob).hexdigest()
+        with patch.object(profile, "MODEL_STORE", self.root), patch.object(profile, "MODEL_LAYER", digest):
+            plan = profile.llama_preview()
+        layer = self.root / "blobs" / ("sha256-" + digest)
+        layer.parent.mkdir()
+        layer.write_bytes(blob)
+        files = ("llama-server", "libllama-server-impl.so", "libggml-hip.so")
+        for name in files:
+            (self.root / name).write_bytes(b"mock")
+        runtime = {name: hashlib.sha256(b"mock").hexdigest() for name in files}
+        with patch.object(llama, "RUNTIME", runtime), patch.object(llama, "LIB", self.root), \
+             patch.object(llama, "SERVER", str(self.root / "llama-server")), \
+             patch.object(llama, "HIP", self.root), \
+             patch("subprocess.run", return_value=SimpleNamespace(stdout="ROCm0: AMD Radeon RX 7900 XTX")):
+            errors = []
+            before = llama.identity(layer)
+            info = llama.inventory(errors, plan)
+            self.assertEqual(errors, [])
+            llama.verify_files(info, plan)
+            self.assertEqual(llama.identity(layer), before)
+            with self.assertRaises(RuntimeError):
+                llama.verify_files(info, profile.llama_preview("ud-iq4-xs"))
+            layer.write_bytes(b"wrong")
+            llama.inventory(errors, plan)
+            self.assertIn("SHA-256 mismatch", errors[0])
+
+    def test_inventory_missing_wrong_hash_wrong_device(self):
+        with patch.object(profile, "MODEL_STORE", self.root):
+            plan = profile.llama_preview("ud-iq4-xs")
+        part = Path(next(iter(plan["gguf_sha256"])))
+        part.parent.mkdir(parents=True)
+        part.write_bytes(b"partial")
+        runtime = {name: hashlib.sha256(b"mock").hexdigest()
+                   for name in ("libllama-server-impl.so", "libggml-hip.so")}
+        runtime[part.name] = hashlib.sha256(b"partial").hexdigest()
+        with patch.object(llama, "RUNTIME", runtime), \
+             patch.object(llama, "SERVER", str(part)), \
+             patch.object(llama, "LIB", self.root), patch.object(llama, "HIP", self.root), \
+             patch("subprocess.run", return_value=SimpleNamespace(stdout="ROCm0: iGPU")) as run:
+            for name in ("libllama-server-impl.so", "libggml-hip.so"):
+                (self.root / name).write_bytes(b"mock")
+            errors = []
+            info = llama.inventory(errors, plan)
+            self.assertEqual(len(info["gguf_sha256"]), 1)
+            self.assertEqual(len(errors), 3)
+            self.assertIn("ROCm0", errors[0])
+            self.assertIn("mismatch", errors[1])
+            self.assertIn("Missing", errors[2])
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list],
+                             ["--version", "--list-devices"])
+            with self.assertRaises(RuntimeError):
+                llama.verify_files(info, plan)
+            other = Path(list(plan["gguf_sha256"])[1])
+            other.write_bytes(b"fixture")
+            info["files"][str(other)] = llama.identity(other)
+            info["gguf_sha256"] = plan["gguf_sha256"]
+            llama.verify_files(info, plan)
+            part.write_bytes(b"replaced")
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                llama.verify_files(info, plan)
+
+    def test_read_only_preflight_busy(self):
+        service = dict(inventory()["service"], verified_listener=True)
+        with patch.object(desktop, "service", return_value=service), \
+             patch.object(desktop, "snapshot", return_value={}), \
+             patch.object(llama, "inventory", return_value={}), \
+             patch.object(llama.ollama, "models", return_value=[{}]) as models:
+            report = preflight("llama.cpp", "ud-iq4-xs")
+        models.assert_called_once_with("/api/ps")
+        self.assertTrue(report["inventory_blockers"])
+        self.assertFalse(report["live_enabled"])
+
+    def test_wrong_peer(self):
+        with patch("socket.socket") as socket:
+            sock = socket.return_value
+            sock.getsockopt.return_value = struct.pack("3i", 456, 0, 0)
+            with self.assertRaisesRegex(RuntimeError, "owner"):
+                llama.LocalConnection(self.root / "server.sock", 123, 1).connect()
+            sock.close.assert_called_once()
+
+    def test_readiness_and_placement(self):
+        server = llama.Server(SimpleNamespace(path=self.root), profile.llama_preview())
+        server.process = Mock()
+        server.process.poll.return_value = None
+        server.socket.touch()
+        server.log.touch()
+        with patch.object(server, "connection") as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 503
+            self.assertFalse(server.idle())
+            response.status = 200
+            response.read.return_value = b'[{"n_ctx": 4096, "is_processing": false}]'
+            self.assertTrue(server.idle())
+            response.read.return_value = b'[{"n_ctx": 8192, "is_processing": false}]'
+            with self.assertRaises(RuntimeError):
+                server.idle()
+        server.log.write_text(LOG)
+        self.assertEqual(server.placement()["gpu_layers"], 35)
+        for log in ("", LOG.replace("35/42", "42/42"), LOG.replace("lazy read enabled", ""),
+                    LOG + "failed to allocate"):
+            server.log.write_text(log)
+            with self.assertRaises(RuntimeError):
+                server.placement()
+        with self.assertRaisesRegex(RuntimeError, "Worker fault"):
+            server.check()
+
+    def test_decode_timer_excludes_first_token(self):
+        usage = {"prompt_tokens": 39, "completion_tokens": 3}
+        timings = {"prompt_n": 26, "prompt_ms": 206.317, "cache_n": 13,
+                   "predicted_n": 3, "predicted_ms": 59.70}
+        data = chat.llama_metrics(usage, timings)
+        self.assertEqual(data["generation_tokens"], 3)
+        self.assertEqual(data["timed_generation_tokens"], 2)
+        self.assertAlmostEqual(data["generation_tok_s"], 33.50, places=2)
+        self.assertAlmostEqual(data["prompt_tok_s"], 126.02, places=2)
+        self.assertEqual(data["cached_tokens"], 13)
+        data = chat.llama_metrics(dict(usage, completion_tokens=1), dict(timings, predicted_n=1))
+        self.assertIsNone(data["generation_tok_s"])
+        with self.assertRaises(ValueError):
+            chat.llama_metrics(usage, dict(timings, cache_n=40))
+
+    def test_fail_closed_streams(self):
+        plan = profile.llama_preview()
+        for response in (stream(model="wrong"), stream(end=False),
+                         stream(delta={"tool_calls": ["ignore"]})):
+            with self.assertRaises((ValueError, RuntimeError)):
+                chat.receive_llama(response, plan, chat.Chat(plan, None).stats, time.monotonic())
+        stats = chat.Chat(plan, None).stats
+        chat.receive_llama(stream(delta={"reasoning_content": "secret"}), plan, stats, time.monotonic())
+        self.assertNotIn("secret", json.dumps(stats))
+        with self.assertRaisesRegex(RuntimeError, "Reasoning"):
+            smoke.check_answer(stats)
+
+    def test_repeat_is_offline_until_authorized_and_requires_verified_pass(self):
+        args = ["repeat", "--engine", "llama.cpp"]
+        with patch("llmbench.__main__.preflight") as inspect, redirect_stderr(io.StringIO()):
+            self.assertEqual(main(args), 0)
+            plan = json.loads(self.output.getvalue())
+            self.assertTrue(plan["offline"])
+            self.assertEqual(plan["max_chat_requests"], 3)
+            self.assertEqual(plan["cases"][0]["body"], plan["cases"][1]["body"])
+            self.assertNotEqual(plan["cases"][0]["body"], plan["cases"][2]["body"])
+            for invalid in (args + ["--run-three"], args + ["--run-once"],
+                            args + ["--weights", "ud-iq4-xs"], ["smoke", "--run-three"]):
+                with self.assertRaises(SystemExit):
+                    main(invalid)
+            inspect.assert_not_called()
+
+    def simulate(self, failure=None, repeat=False):
+        report = inventory()
+        report["ollama"]["digest"] = profile.DIGEST
+        with patch.object(profile, "MODEL_STORE", self.root):
+            plan = profile.llama_preview()
+        layer = Path(next(iter(plan["gguf_sha256"])))
+        layer.parent.mkdir(exist_ok=True)
+        layer.write_bytes(b"fixture")
+        report["llama.cpp"] = {
+            "weights": "installed", "gguf_sha256": plan["gguf_sha256"], "runtime_sha256": profile.RUNTIME,
+            "files": {str(layer): llama.identity(layer)},
+        }
+        if failure == "build":
+            report["llama.cpp"]["gguf_sha256"] = {}
+        tick = 0
+
+        def observe(record):
+            nonlocal tick
+            tick += 1
+            row = packet(time.monotonic() + tick)
+            if tick == 2:
+                if failure == "critical":
+                    row["faults"] = ["Free VRAM critical"]
+                if failure == "competing":
+                    row["model"] = {"placement": "mixed"}
+            if tick == 3 and failure == "warning":
+                row["warnings"] = ["Free VRAM warning"]
+            if tick > 3 and failure == "between":
+                row["warnings"] = ["Memory PSI warning"]
+            record.event("sample", **row)
+            return row
+
+        def launch(args, **kwargs):
+            self.assertEqual(args[:3], ["/usr/bin/setpriv", "--pdeathsig", "KILL"])
+            self.assertEqual(args[args.index("-m") + 1], str(layer))
+            self.assertNotIn("LLAMA_API_KEY", str(args))
+            log = LOG + "out of memory" if failure == "allocation" else LOG
+            kwargs["stdout"].write(log.encode())
+            kwargs["stdout"].flush()
+            return process
+
+        process = Mock(pid=99999, returncode=0)
+        if failure == "timeout":
+            plan["load_timeout_seconds"] = 0
+        process.poll.return_value = 1 if failure == "exit" else None
+        if failure == "kill":
+            process.wait.side_effect = [subprocess.TimeoutExpired("test", 3), -9]
+            process.returncode = -9
+        with patch.object(monitor, "Journal"), patch.object(monitor, "boot_id", return_value="boot"), \
+             patch.object(desktop, "command", return_value="fixture"), \
+             patch("llmbench.__main__.preflight", return_value=report), \
+             patch.object(smoke, "llama_preview", return_value=plan), \
+             patch.object(smoke, "Watchdog") as watchdog, \
+             patch.object(llama.Server, "idle", return_value=True), \
+             patch.object(llama, "LocalConnection") as conn, \
+             patch("subprocess.Popen", side_effect=launch) as popen:
+            watchdog.return_value.next.side_effect = observe
+            if repeat:
+                evidence.ROOT.mkdir(exist_ok=True)
+                previous = evidence.Record({**plan, "offline": False})
+                evidence.save(previous.path / "result.json", {
+                    "status": "passed", "release": "verified", "load_observed": True,
+                    "response": {"correct": True},
+                })
+                conn.return_value.getresponse.side_effect = [
+                    stream(), stream(delta={"content": "41" if failure == "wrong" else "42"},
+                                     end=failure != "partial"), stream(delta={"content": "63"})]
+                args = ["repeat", "--engine", "llama.cpp", "--run-three"]
+            else:
+                conn.return_value.getresponse.return_value = stream()
+                args = ["smoke", "--engine", "llama.cpp", "--run-once"]
+            with patch.object(profile, "MODEL_STORE", self.root):
+                self.assertEqual(main(args), int(bool(failure)))
+        self.assertEqual(popen.call_count, int(failure != "build"))
+        if repeat:
+            expected = {"wrong": 2, "partial": 2, "between": 1, None: 3}
+            self.assertEqual(conn.return_value.request.call_count, expected[failure])
+        else:
+            self.assertEqual(conn.return_value.request.call_count, int(failure in (None, "kill")))
+        if failure not in ("exit", "build"):
+            process.terminate.assert_called_once()
+        if failure == "kill":
+            process.kill.assert_called_once()
+        path = evidence.runs()[-1]
+        return json.loads((path / "result.json").read_text())
+
+    def test_repeat_stops_before_next_call_on_error(self):
+        for fault in ("wrong", "partial", "between"):
+            with self.subTest(fault=fault), patch.object(evidence, "ROOT", self.root / fault):
+                result = self.simulate(fault, repeat=True)
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual(result["release"], "verified" if fault == "wrong" else "unverified")
+                self.assertTrue(result["responses"][0]["correct"])
+
+    def test_repeat_one_worker_three_individually_scored_calls(self):
+        result = self.simulate(repeat=True)
+        self.assertEqual(result["release"], "verified")
+        self.assertEqual([r["answer"] for r in result["responses"]], ["42", "42", "63"])
+        self.assertEqual([r["case"] for r in result["responses"]], ["cold", "warm_same", "warm_changed"])
+        self.assertEqual(result["prior_smoke"], evidence.runs()[0].name)
+
+    def test_one_chat_then_release(self):
+        result = self.simulate()
+        self.assertEqual(result["weights"], "installed")
+        self.assertEqual(result["release"], "verified")
+        self.assertTrue(result["response"]["correct"])
+        self.assertEqual(result["response"]["generation_tok_s"], 20)
+        self.assertEqual(result["response"]["prompt_tok_s"], 250)
+        self.assertGreaterEqual(result["load_to_first_visible_s"], result["load_s"])
+
+    def test_stops_and_never_retries(self):
+        for fault in ("critical", "competing", "exit", "warning", "kill", "build", "timeout", "allocation"):
+            with self.subTest(fault=fault), patch.object(evidence, "ROOT", self.root / fault):
+                result = self.simulate(fault)
+                self.assertEqual(result["status"], "failed")
+                if fault == "timeout":
+                    self.assertIn("loading deadline", result["reason"])
+                if fault == "allocation":
+                    self.assertIn("Worker fault", result["reason"])
+                if fault != "build":
+                    self.assertEqual(result["release"], "unverified")
+                    with self.assertRaisesRegex(RuntimeError, "Unresolved"), evidence.locked():
+                        self.fail()
+
+    def test_unconfirmed_worker_blocks_resolution_and_review_respects_lock(self):
+        self.simulate("critical")
+        path, = evidence.runs()
+        (path / "events.jsonl").write_text("")
+        with patch.object(monitor, "boot_id", return_value="boot"):
+            self.assertEqual(main(["review", "--resolve"]), 1)
+        self.assertIn("exit unverified", self.output.getvalue())
+        with evidence.locked(review=True), self.assertRaisesRegex(RuntimeError, "lock"):
+            evidence.resolve_unverified()

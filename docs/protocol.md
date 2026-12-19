@@ -32,7 +32,7 @@ Review the previous project's default protections against the actual code. Start
 | Signal | Warning | Stop immediately |
 | --- | ---: | ---: |
 | Available RAM | ≤ 6 GiB | ≤ 4 GiB |
-| Free dedicated VRAM | ≤ 2.5 GiB | ≤ 2 GiB |
+| Free dedicated VRAM | ≤ 3 GiB | ≤ 2 GiB |
 | GPU edge / junction / memory | ≥ 80 / 100 / 90 °C | ≥ 90 / 105 / 100 °C |
 | iGPU edge | ≥ 85 °C | ≥ 95 °C |
 | Memory PSI full avg10 | ≥ 5% | ≥ 20% |
@@ -56,7 +56,27 @@ Can the pinned local build complete one cold Ollama request and release its reso
 - **Resources** require no stop signal. Keep the table above and the historical BIOS 4.43 replay CPU stop at 85 °C. Respect lower critical sensor limits. Require 512 MiB of free disk space. Screen this boot for serious kernel faults and the preceding two minutes for service faults. Check current journal access, sensor labels, CPU Tctl, dedicated power, swap activity and pressure. Stop on monitor loss or four seconds of stale data after startup. Check other established connections and running identity each sampling cycle. Brief peaks and transient clients can escape sampling.
 - **Release** uses Ollama's idle expiry. Require consecutive empty observations spanning at least three seconds after a verified load, with no resource warning, available RAM within 1 GiB and free VRAM within 512 MiB below baseline or better, and no net swap growth. These are conservative acceptance tolerances chosen for this test. Any reappearance during verification fails cleanup. A fault or interruption closes the client, preserves evidence and leaves ambiguous release unverified; the stopped-attempt review above is not a pass.
 
-An overall pass requires every check. Keep incomplete evidence after a crash. Review the previous boot and current kernel journal after a reboot. Only the owner runs the manual command in the [terminal instructions](../README.md#phase-1--one-manual-cold-request).
+An overall pass requires every check. Keep incomplete evidence after a crash. Review the previous boot and current kernel journal after a reboot. Only the owner runs the manual command in the [terminal instructions](../README.md#original-ollama-series).
+
+## Phase 1 standalone GGUF
+
+Can the installed Q4_K_M weights complete the same integer sum under the original resource limits when the standalone llama.cpp server uses partial GPU offload and text-only settings? The installed profile is a separate series from the three Ollama attempts. It changes several controls together. A pass cannot identify which one made the difference.
+
+- Select `--engine llama.cpp --weights installed`. Require the exact Phase 0 Ollama tag and manifest digest, Q4_K_M metadata and the pinned model-layer SHA-256. Read that single GGUF blob in place from the shared Ollama store. Exclude the separate projector. Do not copy, rename, link, register or modify model files.
+- Require the pinned launcher, server implementation and HIP backend, and the expected ROCm0 device. Recheck file identities before launch. The integrity read may warm the filesystem cache. Cold means no resident worker. Keep the Ollama service idle and monitor its verified loopback endpoint for competing loads.
+- The separate, optional `--weights ud-iq4-xs` profile retains the two [split files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS) with independent pinned hashes in the shared store's `gguf/UD-IQ4_XS/` directory and requests all layers with `-ngl 99`. It requires an independent decision before use. No fallback to another build, file or engine.
+- Use one private [llama-server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) process with a Unix socket in the owner-only run directory. Verify the peer PID and UID and use a per-run API key. Keep network downloads, web UI, agents, vision projector, warmup and speculative decoding disabled. For the installed weights request 35 GPU layers. Use lazy memory-mapped CPU token embeddings, 6 threads, Flash Attention, 512 batch and microbatch, one 4,096-token slot and q8_0 K/V. This cache setting applies only to the worker. Ollama retains its q4_0 setting.
+- Require an idle slot with the expected context, logged ROCm and CPU model buffers, the requested GPU layer count (capped by the total) and lazy embedding reads, then a fresh healthy sample. Poll readiness during startup only. Send at most one streamed `POST /v1/chat/completions` with temperature zero, thinking disabled and a 512-token limit. Apply the same answer and resource gates as above. Track process launch to readiness, first visible answer and completion separately from request-only timings. Require final token counts, timings, normal stop and stream terminator. Keep raw server logs private.
+- Allow 180 s for loading and readiness, 300 s for chat, 45 s for recovery and 720 s overall including preflight. Use the same independent sampler and stop rules. On success check idleness, end the owned worker and require its exit and the same three-second recovery window, including no net swap growth. On interruption or fault cancel the stream and terminate only the owned child. Allow 3 s for termination then 2 s for forced cleanup. A forced kill fails the test. Parent death requests kernel termination of that child. No explicit Ollama unload, retry or automatic resume.
+- Keep an ambiguous release blocked. The stopped-attempt review must hold the run lock, observe clean journal checks and, for this engine, find matching durable worker start and exit events. Missing exit evidence, an incomplete result or a boot change requires manual investigation. No next context, MTP test or change to protections follows automatically.
+
+## Phase 2 standalone repeatability
+
+Does the verified installed 35-layer profile reproduce its first answer and handle repeated and changed inputs on the same worker? Require the matching successful Phase 1 manifest, verified release and fresh preflight. Use the same 4,096 context, 512 output limit, temperature zero, q8_0 KV, six threads, no MTP, projector or thinking. Leave the existing hardware stops in force.
+
+One load and up to three sequential, independent chats. Ask for the integer sum of 19 and 23 cold, repeat unchanged while warm, then substitute 27 and 36. Require exact answers `42`, `42`, `63`, normal stream termination and valid counts on all three. Check idleness, placement and a new healthy watchdog observation before continuing. Record per-call timings, evaluated prompt counts and reported cache use. For this pinned llama-server, report all output tokens, but calculate decode rate using the output count minus one divided by predicted seconds. The first token is included in prefill. Omit the rate when there is no timed interval. A repeated prompt is one test case seen twice. These short outputs cannot establish sustained throughput.
+
+Stop on the first failure, including a bad answer, monitor fault, competing client, resource warning between calls or deadline. No automatic retry or resume. Limit loading to 180 s, each chat to 60 s, recovery to 45 s and total runtime to 720 s including file verification. Apply Phase 1 worker exit and memory recovery criteria. Keep all three results under one run ID and distinguish answer failures from release failures.
 
 ## Final handoff
 

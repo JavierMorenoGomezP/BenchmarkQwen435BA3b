@@ -2,12 +2,13 @@
 
 import http.client
 import json
+import math
 import socket
 import threading
 import time
 
 from . import ollama
-from .profile import CONTEXT, DIGEST, MODEL, REQUEST_SECONDS
+from .profile import CONTEXT, DIGEST, MODEL, OUTPUT, REQUEST_SECONDS
 
 
 def metrics(final, body):
@@ -74,10 +75,84 @@ def receive(response, plan, stats, start):
     raise RuntimeError("Too many stream chunks")
 
 
+def llama_metrics(usage, timings):
+    prompt = usage.get("prompt_tokens")
+    generated = usage.get("completion_tokens")
+    if (type(prompt) is not int or not 0 < prompt <= CONTEXT - OUTPUT
+            or type(generated) is not int or not 0 < generated <= OUTPUT):
+        raise ValueError("Invalid llama.cpp token counts")
+    data = {"prompt_tokens": prompt, "generation_tokens": generated}
+    for key, label in (("prompt", "prompt"), ("predicted", "generation")):
+        ms = timings.get(key + "_ms")
+        count = timings.get(key + "_n")
+        if (type(ms) not in (int, float) or not math.isfinite(ms) or ms < 0
+                or type(count) is not int or count < 0
+                or (key == "prompt" and count > prompt)
+                or (key == "predicted" and count != generated)):
+            raise ValueError("Missing or invalid llama.cpp timings")
+        data[label + "_s"] = ms / 1000
+        # This pinned llama-server accounts for the first output token during
+        # prefill. Its decode timer covers only the subsequent intervals.
+        timed = count - 1 if key == "predicted" else count
+        data[label + "_tok_s"] = timed * 1000 / ms if timed and ms else None
+    data["timed_generation_tokens"] = generated - 1
+    data["evaluated_prompt_tokens"] = timings["prompt_n"]
+    cached = timings.get("cache_n")
+    if cached is not None and (type(cached) is not int or not 0 <= cached <= prompt):
+        raise ValueError("Invalid cached token count")
+    data["cached_tokens"] = cached
+    return data
+
+
+def receive_llama(response, plan, stats, start):
+    if response.status != 200:
+        raise RuntimeError(f"Chat HTTP {response.status}")
+    usage, timings = {}, {}
+    for _ in range(4096):
+        line = response.readline(65537)
+        if not line or len(line) > 65536:
+            raise RuntimeError("Incomplete or oversized llama.cpp stream")
+        if not line.strip() or line.startswith(b":"):
+            continue
+        if not line.startswith(b"data:"):
+            raise ValueError("Unexpected server event")
+        payload = line[5:].strip()
+        if payload == b"[DONE]":
+            if not stats["done_reason"]:
+                raise ValueError("Missing finish reason")
+            stats["correct"] = stats["answer"].strip() == plan["expected_text"]
+            stats.update(llama_metrics(usage, timings))
+            return
+        chunk = json.loads(payload, parse_constant=ollama.reject_constant)
+        if chunk.get("error") or chunk.get("model") != plan["body"]["model"]:
+            raise ValueError("Unexpected llama.cpp response")
+        usage = chunk.get("usage") or usage
+        timings = chunk.get("timings") or timings
+        choices = chunk["choices"]
+        if not choices:
+            continue
+        if len(choices) != 1 or stats["done_reason"]:
+            raise ValueError("Unexpected additional completion")
+        delta = choices[0]["delta"]
+        if delta.get("tool_calls") or delta.get("function_call"):
+            raise ValueError("Unexpected tool request")
+        if delta.get("reasoning_content") or delta.get("reasoning"):
+            stats["reasoning_seen"] = True
+        content = delta.get("content") or ""
+        if not isinstance(content, str) or len(stats["answer"]) + len(content) > 16384:
+            raise ValueError("Invalid visible output")
+        if content.strip() and stats["first_visible_s"] is None:
+            stats["first_visible_s"] = time.monotonic() - start
+        stats["answer"] += content
+        stats["done_reason"] = choices[0].get("finish_reason")
+    raise RuntimeError("Too many stream events")
+
+
 class Chat:
-    def __init__(self, plan, port):
+    def __init__(self, plan, port, server=None):
         self.plan = plan
         self.port = port
+        self.server = server
         self.cancelled = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.sock = None
@@ -86,23 +161,32 @@ class Chat:
                       "correct": None, "done_reason": None}
 
     def run(self):
-        conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=REQUEST_SECONDS)
         start = time.monotonic()
+        if self.server:
+            self.stats["launch_to_request_s"] = start - self.server.start_time
+        conn = None
         try:
+            if self.server:
+                conn = self.server.connection(self.plan["timeout_seconds"])
+                path, headers, reader = "/v1/chat/completions", self.server.headers(), receive_llama
+            else:
+                conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=REQUEST_SECONDS)
+                path, headers, reader = "/api/chat", {"Content-Type": "application/json"}, receive
             conn.connect()
             self.sock = conn.sock
-            self.port.value = self.sock.getsockname()[1]
+            if not self.server:
+                self.port.value = self.sock.getsockname()[1]
             if self.cancelled.is_set():
                 return
-            conn.request("POST", "/api/chat", json.dumps(self.plan["body"]),
-                         {"Content-Type": "application/json"})
+            conn.request("POST", path, json.dumps(self.plan["body"]), headers)
             with conn.getresponse() as response:
-                receive(response, self.plan, self.stats, start)
+                reader(response, self.plan, self.stats, start)
         except Exception as exc:
             self.error = f"{type(exc).__name__}: {exc}"
         finally:
             self.stats["elapsed_s"] = time.monotonic() - start
-            conn.close()
+            if conn is not None:
+                conn.close()
 
     def cancel(self):
         self.cancelled.set()

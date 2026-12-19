@@ -116,7 +116,7 @@ def gpu(pci, labels, *, inventory=True):
     return data
 
 
-def sample(blockers, warnings, caps, *, inventory=False):
+def sample(blockers, warnings, caps, *, inventory=False, strict=True):
     mem = memory()
     dedicated = gpu("0000:03:00.0", ("edge", "junction", "mem"), inventory=inventory)
     integrated = gpu("0000:0e:00.0", ("edge",), inventory=inventory)
@@ -130,16 +130,16 @@ def sample(blockers, warnings, caps, *, inventory=False):
             caps["cpu"] = min(caps.get("cpu", 85), limit)
     if cpu_peak is not None and cpu_peak >= caps.get("cpu", 85):
         blockers.append("CPU critical")
-    if None in cpu_temps or (not inventory and not any(
+    if None in cpu_temps or (strict and not any(
             read(path.with_name(path.name.replace("_input", "_label"))) == "Tctl" for path in sensors)):
         blockers.append("CPU monitoring incomplete")
-    if not inventory and dedicated.get("power_w") is None:
+    if strict and dedicated.get("power_w") is None:
         blockers.append("Dedicated GPU power unavailable")
-    if not inventory and dedicated["power_cap_w"] != 272:
+    if strict and dedicated["power_cap_w"] != 272:
         blockers.append("GPU power cap differs from Phase 0")
-    if not inventory and (dedicated.get("fan_mode") != 2 or dedicated.get("clock_mode") != "auto"):
+    if strict and (dedicated.get("fan_mode") != 2 or dedicated.get("clock_mode") != "auto"):
         blockers.append("Automatic cooling and clocks unverified")
-    if not inventory and not {"pswpin_pages", "pswpout_pages"} <= mem.keys():
+    if strict and not {"pswpin_pages", "pswpout_pages"} <= mem.keys():
         blockers.append("Swap activity unavailable")
     if cpu_peak is None:
         blockers.append("CPU temperature unavailable")
@@ -150,7 +150,7 @@ def sample(blockers, warnings, caps, *, inventory=False):
 
     for key, value, breached, warn, stop in (
         ("Available RAM", mem["MemAvailable_bytes"], le, 6 * GIB, 4 * GIB),
-        ("Free VRAM", dedicated["vram_free_bytes"], le, int(2.5 * GIB), 2 * GIB),
+        ("Free VRAM", dedicated["vram_free_bytes"], le, 3 * GIB, 2 * GIB),
         ("Memory PSI", mem["psi_full_avg10_pct"], ge, 5, 20),
     ):
         if value is None:
@@ -176,7 +176,7 @@ def sample(blockers, warnings, caps, *, inventory=False):
             device.setdefault("stop_c", {})[label] = stop
             if value is None:
                 idle = device["runtime_status"] == "suspended" and not device["busy_pct"]
-                if not inventory and device is dedicated:
+                if strict and device is dedicated:
                     idle = False
                 (warnings if idle else blockers).append(f"{pci} {label} unavailable")
             elif value >= stop:
@@ -188,8 +188,8 @@ def sample(blockers, warnings, caps, *, inventory=False):
             "memory": mem, "dedicated": dedicated, "integrated": integrated}
 
 
-def snapshot(blockers, warnings):
-    data = sample(blockers, warnings, {}, inventory=True)
+def snapshot(blockers, warnings, *, strict=False):
+    data = sample(blockers, warnings, {}, inventory=True, strict=strict)
     journals = {name: bool(command("journalctl", "--no-pager", "-q", "-b", "-n", "1",
                                    "-o", "json", "--output-fields=PRIORITY", *args))
                 for name, args in {"kernel": ["-k"], "ollama": ["-u", "ollama.service"]}.items()}

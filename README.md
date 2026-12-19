@@ -21,25 +21,51 @@ Preflight checks the service and loopback listener, then reads only `/api/versio
 
 Exit status 0 means the inventory checks passed. A nonzero status calls for review of the blockers or command error. Both commands keep inference disabled. The dry run only prints the proposed request and expected answer.
 
-## Phase 1 · One manual cold request
+## Phase 1 · Standalone GGUF
 
-Close VS Code, Chrome, Open WebUI and other Ollama clients, including background jobs that might send requests. Keep the existing Ollama service running. Use an Ubuntu terminal. The standard library is sufficient, so the system Python works without a virtual environment.
+The three Ollama tests stopped while loading. The passing standalone configuration reads the installed `qwen4:35b-a3b` Q4_K_M model directly from Ollama's shared store with `/usr/local/lib/ollama/llama-server`. No download, installation, virtual environment, import, copy or symlink is required. The model stays in `/usr/share/ollama/.ollama/models/blobs/`. Keep Ollama and its files unchanged. Only benchmark evidence goes under the project's `.local/`.
+
+The standalone default is `--weights installed`. It requests 35 GPU layers instead of the previous full offload, lazy CPU embeddings, 4,096 context, q8_0 KV, one 512-token answer budget and no vision projector, thinking or speculative decoding. This passed two short runs. Longer workloads remain untested.
+
+### Verify without loading
+
+Close VS Code, Chrome, Open WebUI and other clients. Leave Ollama running idle so the watchdog can exclude competing use. From an Ubuntu terminal run
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b
-PYTHONPATH=src timeout 45s python3 -B -m llmbench preflight
-PYTHONPATH=src python3 -B -m llmbench dry-run
+PYTHONPATH=src python3 -B -m llmbench dry-run --engine llama.cpp --weights installed
+PYTHONPATH=src python3 -B -m llmbench preflight --engine llama.cpp --weights installed
 ```
 
-Check for an empty `inventory_blockers` list, zero loaded models and adequate headroom. Resolve warnings before proceeding. The next command authorizes **one real request**. It repeats preflight under a lock, screens the journal and requires a healthy independent sample before dispatch.
+Preflight verifies the Ollama tag against the Phase 0 manifest digest. It separately reads the 36.08 GB model layer in full to check its SHA-256, verifies the server and HIP backend, lists devices, checks Ollama residency and samples the desktop. It may take minutes depending on storage. Check for empty `inventory_blockers` and `warnings` lists and zero loaded models. Stop on any issue. Preflight always reports `live_enabled: false`.
+
+### One manual request
+
+Only after a clean check, authorize one request with
 
 ```bash
-PYTHONPATH=src python3 -B -m llmbench smoke --run-once
+PYTHONPATH=src python3 -B -m llmbench smoke --engine llama.cpp --weights installed --run-once
 ```
 
-Allow about seven minutes plus final evidence writes. Cold-load duration is unknown. The chat deadline is 300 seconds. A five-second idle expiry provides time to observe placement. The runner allows 45 seconds after the stream for release and memory recovery. The overall deadline is 420 seconds. See [the controls and scoring rules](docs/protocol.md#phase-1-manual-smoke-test).
+This repeats preflight under the run lock and verifies the watchdog before starting a private worker. Allow up to 12 minutes plus final evidence writes. The [plan](docs/protocol.md#phase-1-standalone-gguf) allows 180 seconds to load, 300 seconds for chat and 45 seconds for recovery. Press **Ctrl+C once** to cancel and let cleanup finish. The runner stops only its own worker. It never retries. Review after any outcome. A failed or interrupted run may need investigation before cleanup can be verified.
 
-Press **Ctrl+C once** and let the command finish recording the interruption. A disconnected request may still be active on the service. The benchmark relies on Ollama's idle expiry and sends no separate unload. An unverified release or incomplete record blocks another smoke run. Keep the evidence and investigate any failure before more inference.
+### Optional smaller weights
+
+Only a separate comparison with Unsloth requires the [two UD-IQ4_XS files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS). Its offline preview is `PYTHONPATH=src python3 -B -m llmbench dry-run --engine llama.cpp --weights ud-iq4-xs`. This profile expects both original filenames in `/usr/share/ollama/.ollama/models/gguf/UD-IQ4_XS/`, a separate subdirectory of the shared store. It is absent and the parent is service-owned. The benchmark never creates this directory, writes into the store, registers a model or switches builds on failure. No setup for this alternative is needed now.
+
+### Original Ollama series
+
+Omitting `--engine` still selects Ollama. The [original plan](docs/protocol.md#phase-1-manual-smoke-test) is retained for comparison. Do not repeat that configuration after the three stops.
+
+### Phase 2 · Repeatability
+
+The installed standalone profile passed its first cold smoke test. Preview the three-request sequence offline with
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench repeat --engine llama.cpp --weights installed
+```
+
+For a separately authorized [repeatability test](docs/protocol.md#phase-2-standalone-repeatability), append `--run-three` to that command. It requires a matching cold pass and runs one fresh worker, a repeated prompt and a changed prompt before cleanup. Each request has a 60-second timeout. The 12-minute total limit includes file verification. Inspect `responses` in order for the individual request timings and scores. The singular `response` is the last request. Launch-to-answer times refer to the first call.
 
 ### Review
 
@@ -52,13 +78,13 @@ ls -td .local/smoke-*/
 After reviewing evidence, explicitly resolve an unverified failed run only after the
 60-second stable-idle check in [the protocol](docs/protocol.md#resolving-a-stopped-attempt).
 It allows up to 1 MiB swap-in but requires zero swap-out, records residual swap, and
-does not change the failed inference result:
+leaves the inference marked failed. Skip resolution for an already reviewed run.
 
 ```bash
 PYTHONPATH=src python3 -B -m llmbench review --resolve
 ```
 
-The review command prints the latest directory and result, or the last events if interrupted. Each run stores the plan, boot and source hashes in `manifest.json`, preflight in `inventory.json`, synchronized observations and request boundaries in `events.jsonl`, and the final outcome in `result.json` when available. `response.correct`, `load_observed`, `release` and `status` answer different questions. A nonzero exit indicates a failed, blocked or incomplete check. Treat output and logs as untrusted local data.
+The review command prints the latest directory and result, or the last events if interrupted. Each run stores the plan, boot and source hashes in `manifest.json`, preflight in `inventory.json`, synchronized observations and request boundaries in `events.jsonl`, and the final outcome in `result.json` when available. A standalone launch also writes `server.log`. `response.correct`, `load_observed`, `release` and `status` answer different questions. A nonzero exit indicates a failed, blocked or incomplete check. Treat output and logs as untrusted local data.
 
 After a failure, inspect current service and kernel logs. After an unexpected restart, first preserve the run directory and inspect the previous boot and current boot before further work. Journal retention determines what is available.
 

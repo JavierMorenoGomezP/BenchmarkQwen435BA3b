@@ -1,5 +1,7 @@
 """Inventory target and synthetic smoke proposal. No validated defaults yet."""
 
+from pathlib import Path
+
 MODEL = "qwen4:35b-a3b"
 DIGEST_PREFIX = "2590105c1e3f"
 # First resolved on this desktop in Phase 0. See docs/state.md for provenance.
@@ -9,6 +11,23 @@ OUTPUT = 512
 REQUEST_SECONDS = 300
 RELEASE_SECONDS = 45
 TEMPLATE = "b507b9c2f6ca642bffcd06665ea7c91f235fd32daeefdf875a0f938db05fb315"
+
+MODEL_STORE = Path("/usr/share/ollama/.ollama/models")
+# The model layer of the pinned Ollama manifest DIGEST, excluding the vision projector.
+MODEL_LAYER = "daea797ee6a0390bb39e5326cc8655400d2adaff038a9ef663991723546af1f5"
+UNSLOTH = {
+    "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf":
+        "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+    "Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf":
+        "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+}
+SERVER = "/usr/local/lib/ollama/llama-server"
+# Installed build 59b716523 and ROCm backend, preflight-7d0c8dfeabf44cafa88ae80c06619f89.
+RUNTIME = {
+    "llama-server": "233365c647e462fa783d479565ce0e08c81654503b8024cb607f51b696ea9a81",
+    "libllama-server-impl.so": "b0e02d3f74062eefb698c9324b05bb87f0583e148370376a31b761ca9f89599f",
+    "libggml-hip.so": "5a037e46f85c0b9c070943e8a6ff13bfb938582ab70402702d73c6a9c5b0452f",
+}
 
 
 def smoke_preview():
@@ -31,3 +50,54 @@ def smoke_preview():
             "options": {"num_ctx": CONTEXT, "num_predict": OUTPUT, "temperature": 0},
         },
     }
+
+
+def llama_preview(weights="installed"):
+    if weights == "installed":
+        files = {str(MODEL_STORE / "blobs" / f"sha256-{MODEL_LAYER}"): MODEL_LAYER}
+        alias, layers = "qwen4-35b-a3b-q4-k-m", 35
+    elif weights == "ud-iq4-xs":
+        files = {str(MODEL_STORE / "gguf" / "UD-IQ4_XS" / name): sha
+                 for name, sha in UNSLOTH.items()}
+        alias, layers = "qwen4-35b-a3b-ud-iq4-xs", 99
+    else:
+        raise ValueError("Unknown standalone weights")
+    plan = smoke_preview()
+    plan.update(
+        engine="llama.cpp", weights=weights, gpu_layers=layers,
+        condition="Verified GGUF, idle Ollama and healthy watchdog",
+        placement="ROCm0 with lazy CPU embeddings", path="/v1/chat/completions",
+        gguf_sha256=files, load_timeout_seconds=180,
+        command=[
+            SERVER, "--offline", "--host", "{run_dir}/server.sock", "--no-webui", "--no-agent",
+            "-m", next(iter(files)), "--alias", alias, "--device", "ROCm0",
+            "-ngl", str(layers), "-t", "6", "-fa", "on", "-np", "1", "-c", str(CONTEXT),
+            "-ctk", "q8_0", "-ctv", "q8_0", "-b", "512", "-ub", "512",
+            "--jinja", "--reasoning", "off", "--load-mode", "mmap", "--lazy-mode", "on",
+            "-ot", "per_layer_token_embd=CPU", "--spec-type", "none", "--no-mmproj",
+            "--no-warmup", "--slots", "--log-verbosity", "4",
+        ],
+    )
+    plan["body"] = {
+        "model": alias, "stream": True, "stream_options": {"include_usage": True},
+        "messages": plan["body"]["messages"], "temperature": 0, "max_tokens": OUTPUT,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    return plan
+
+
+def repeat_preview():
+    """Keep the passing worker settings and change only the third user message."""
+    plan = llama_preview("installed")
+    body = plan.pop("body")
+    answer = plan.pop("expected_text")
+    changed = {**body, "messages": [
+        {"role": "user", "content": "What is 27 + 36? Reply with only the integer."}
+    ]}
+    plan.update(experiment="repeatability", max_chat_requests=3, timeout_seconds=60,
+                cases=[
+                    {"case": "cold", "body": body, "expected_text": answer},
+                    {"case": "warm_same", "body": body, "expected_text": answer},
+                    {"case": "warm_changed", "body": changed, "expected_text": "63"},
+                ])
+    return plan

@@ -1,24 +1,33 @@
-"""Supervise exactly one cold request and observe Ollama's idle expiry."""
+"""Supervise a bounded test and verify release and recovery."""
 
 import json
 import multiprocessing
 import os
 import time
 
-from . import desktop, evidence, monitor
+from . import desktop, evidence, llama, monitor
 from .chat import Chat
-from .profile import OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE, smoke_preview
+from .profile import (DIGEST, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
+                      llama_preview, repeat_preview, smoke_preview)
 
 
 def validate(report):
     problems = list(report["inventory_blockers"])
     problems.extend(w for w in report["warnings"] if w.endswith(" warning"))
     model = report["ollama"] or {}
-    if (model.get("version") != "0.40.21" or model.get("weight_quantization") != "Q4_K_M"
+    if "llama.cpp" in report:
+        if model.get("loaded_count") != 0:
+            problems.append("Ollama idle state unverified")
+        if report["llama.cpp"].get("weights") == "installed" and (
+                model.get("digest") not in (DIGEST, "sha256:" + DIGEST)
+                or model.get("weight_quantization") != "Q4_K_M"):
+            problems.append("Installed Ollama build unverified")
+    elif (model.get("version") != "0.40.21" or model.get("weight_quantization") != "Q4_K_M"
             or model.get("template_sha256") != TEMPLATE or model.get("loaded_count") != 0):
         problems.append("Ollama build, weights, template or idle state differs from Phase 0")
     settings = report["service"]["settings"]
-    if settings.get("OLLAMA_KV_CACHE_TYPE") != "q4_0" or settings.get("OLLAMA_NO_CLOUD") != "1":
+    if ("llama.cpp" not in report and settings.get("OLLAMA_KV_CACHE_TYPE") != "q4_0"
+            or settings.get("OLLAMA_NO_CLOUD") != "1"):
         problems.append("KV cache or local-only configuration differs from Phase 0")
     host = report["desktop"]
     if "7900X3D" not in (host["cpu"] or "") or host["bios"] != "4.43":
@@ -72,6 +81,8 @@ def resource_changes(result):
 
 
 def observe(result, packet):
+    if result.get("engine") == "llama.cpp" and packet.get("model"):
+        packet["faults"].append("Unexpected Ollama load during standalone test")
     result["diagnostics"].extend(packet.get("events", []))
     if packet["faults"]:
         result["stop_sample"] = packet
@@ -87,7 +98,7 @@ def observe(result, packet):
         if value is not None:
             result["min"][name] = min(result["min"].get(name, value), value)
             result["max"][name] = max(result["max"].get(name, value), value)
-    if packet.get("model"):
+    if packet.get("model") and result.get("engine") != "llama.cpp":
         result["load_observed"] = True
         result["model"] = packet["model"]
     if packet["faults"]:
@@ -133,21 +144,19 @@ class Watchdog:
             self.process.join(1)
 
 
-def supervise(plan, record, result, watcher):
-    packet = None
-    while packet is None:
-        packet = watcher.next(record)
-    observe(result, packet)
-    if packet["model"] or any(w.endswith(" warning") for w in packet["warnings"]):
-        raise RuntimeError("Loaded model or resource warning before dispatch")
-    client = Chat(plan, watcher.port)
+def request(plan, record, result, watcher, server=None):
+    client = Chat(plan, watcher.port, server)
     result["release"] = "unverified"
-    record.event("request_started")
-    print("Sending one chat request. Ctrl+C cancels the client.", flush=True)
-    deadline = time.monotonic() + REQUEST_SECONDS
+    result["response"] = None
+    case = plan.get("case", "cold")
+    record.event("request_started", case=case)
+    print(f"Sending {case} request. Ctrl+C cancels the client.", flush=True)
+    deadline = time.monotonic() + min(REQUEST_SECONDS, plan["timeout_seconds"])
     try:
         client.thread.start()
         while client.thread.is_alive():
+            if server:
+                server.check()
             if time.monotonic() >= deadline:
                 raise TimeoutError("Request deadline exceeded")
             packet = watcher.next(record)
@@ -158,13 +167,17 @@ def supervise(plan, record, result, watcher):
             client.cancel()
         if not client.thread.is_alive():
             result["response"] = client.stats
-            record.event("request_ended", response=client.stats, error=client.error)
+            if "cases" in plan:
+                result["responses"].append({"case": case, **client.stats, "error": client.error})
+            record.event("request_ended", case=case, response=client.stats, error=client.error)
     if client.error:
         raise RuntimeError(client.error)
     if time.monotonic() >= deadline:
         raise TimeoutError("Request deadline exceeded")
 
-    print("Stream complete. Checking idle expiry and memory recovery.", flush=True)
+
+def verify_release(record, result, watcher):
+    print("Checking release and memory recovery.", flush=True)
     ended = time.monotonic()
     clean_since = None
     empty_seen = False
@@ -195,6 +208,95 @@ def supervise(plan, record, result, watcher):
     raise TimeoutError("Release or memory recovery unverified")
 
 
+def standalone_requests(plan, record, result, watcher, server):
+    cases = plan.get("cases", [{}])
+    if len(cases) != plan["max_chat_requests"] or len(cases) not in (1, 3):
+        raise RuntimeError("Unexpected request count")
+    if "cases" in plan:
+        result["responses"] = []
+    for index, case in enumerate(cases):
+        if index:
+            # Do not let a quick completion bypass an intervening hardware check.
+            ended = time.monotonic()
+            while True:
+                server.check()
+                packet = watcher.next(record)
+                if packet is None:
+                    continue
+                observe(result, packet)
+                if packet["warnings"]:
+                    raise RuntimeError("Resource warning between requests")
+                if packet["monotonic"] >= ended:
+                    break
+        request({**plan, **case}, record, result, watcher, server)
+        response = result["response"]
+        if not index:
+            result["load_to_answer_end_s"] = response["launch_to_request_s"] + response["elapsed_s"]
+            if response["first_visible_s"] is not None:
+                result["load_to_first_visible_s"] = response["launch_to_request_s"] + response["first_visible_s"]
+        if not server.idle() or server.placement() != result["model"]:
+            raise RuntimeError("Worker idleness or placement unverified")
+        # Preserve normal cleanup for a completed but incorrect answer. The
+        # outer scorer will fail the run after release, with no further calls.
+        try:
+            check_answer(response)
+        except RuntimeError:
+            break
+
+
+def standalone(plan, record, result, watcher):
+    server = llama.Server(record, plan)
+    result["release"] = "unverified"
+    try:
+        server.start()
+        deadline = server.start_time + plan["load_timeout_seconds"]
+        ready = None
+        while time.monotonic() < deadline:
+            server.check()
+            packet = watcher.next(record)
+            if packet is None:
+                continue
+            observe(result, packet)
+            if ready is None:
+                if server.idle():
+                    result["model"] = server.placement()
+                    ready = time.monotonic()
+                    result["load_s"] = ready - server.start_time
+                    result["load_observed"] = True
+                    record.event("ready", model=result["model"], load_s=result["load_s"])
+                continue
+            if packet["monotonic"] < ready:
+                continue
+            if any(w.endswith(" warning") for w in packet["warnings"]):
+                raise RuntimeError("Resource warning before chat")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("llama.cpp loading deadline exceeded")
+            break
+        else:
+            raise TimeoutError("llama.cpp loading deadline exceeded")
+        standalone_requests(plan, record, result, watcher, server)
+    finally:
+        server.stop()
+    if server.process.returncode not in (0, -15):
+        raise RuntimeError("Unexpected worker exit")
+    verify_release(record, result, watcher)
+
+
+def supervise(plan, record, result, watcher, report):
+    packet = None
+    while packet is None:
+        packet = watcher.next(record)
+    observe(result, packet)
+    if packet["model"] or any(w.endswith(" warning") for w in packet["warnings"]):
+        raise RuntimeError("Loaded model or resource warning before dispatch")
+    if plan.get("engine") == "llama.cpp":
+        llama.verify_files(report["llama.cpp"], plan)
+        standalone(plan, record, result, watcher)
+    else:
+        request(plan, record, result, watcher)
+        verify_release(record, result, watcher)
+
+
 def check_answer(response):
     if response["reasoning_seen"]:
         raise RuntimeError("Reasoning despite think=false")
@@ -204,23 +306,37 @@ def check_answer(response):
         raise RuntimeError("Incorrect or empty visible answer")
 
 
-def run(preflight):
-    plan = smoke_preview()
-    plan["offline"] = False
+def run(preflight, engine="ollama", weights="installed", *, repeat=False):
+    if repeat and (engine != "llama.cpp" or weights != "installed"):
+        raise RuntimeError("Repeatability requires the installed standalone profile")
+    plan = llama_preview(weights) if engine == "llama.cpp" else smoke_preview()
     with evidence.locked():
+        if repeat:
+            prior = evidence.passing_smoke(plan)
+            plan = repeat_preview()
+            plan["prior_smoke"] = prior
+        plan["offline"] = False
         record = evidence.Record(plan)
-        result = {"run_id": record.path.name, "status": "failed", "load_observed": False,
+        result = {"run_id": record.path.name, "engine": engine, "status": "failed", "load_observed": False,
                   "release": "not requested", "response": None, "samples": 0,
                   "min": {}, "max": {}, "diagnostics": []}
         watcher = None
+        if engine == "llama.cpp":
+            result["weights"] = weights
+        if repeat:
+            result.update(experiment="repeatability", prior_smoke=prior)
         started = time.monotonic()
         try:
             report = preflight()
             evidence.save(record.path / "inventory.json", report)
+            if engine == "llama.cpp" and "llama.cpp" not in report:
+                raise RuntimeError("Missing standalone preflight")
             validate(report)
             watcher = Watchdog(initial_caps(report["desktop"]))
-            supervise(plan, record, result, watcher)
+            supervise(plan, record, result, watcher, report)
             check_answer(result["response"])
+            if repeat and len(result["responses"]) != 3:
+                raise RuntimeError("Incomplete repeatability sequence")
             result["status"] = "passed"
         except KeyboardInterrupt:
             result.update(status="interrupted", reason="Operator interruption")
