@@ -7,10 +7,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import desktop, evidence, llama, ollama, smoke
-from .profile import llama_preview, repeat_preview, smoke_preview
+from .profile import CONTEXT, PILOT_CONTEXT, llama_preview, repeat_preview, smoke_preview
 
 
-def preflight(engine="ollama", weights="installed"):
+def preflight(engine="ollama", weights="installed", *, context=CONTEXT):
     blockers, warnings = [], []
     extra = {}
     service = desktop.service(blockers)
@@ -30,10 +30,15 @@ def preflight(engine="ollama", weights="installed"):
             blockers.append("Local-only Ollama configuration unverified")
         if weights == "installed" and (model or {}).get("weight_quantization") != "Q4_K_M":
             blockers.append("Installed Q4_K_M weights unverified")
+        if context == PILOT_CONTEXT:
+            limit = (model or {}).get("context_limit")
+            if type(limit) is not int or limit < context:
+                blockers.append("Advertised context insufficient for allocation pilot")
         if blockers:
             extra["llama.cpp"] = {"weights": weights, "skipped": "Service or model checks failed"}
         else:
-            extra["llama.cpp"] = llama.inventory(blockers, llama_preview(weights))
+            extra["llama.cpp"] = llama.inventory(blockers, llama_preview(weights, context=context))
+        extra["llama.cpp"]["requested_context"] = context
     host = desktop.snapshot(blockers, warnings, strict=engine == "llama.cpp")
     return {
         **extra,
@@ -61,6 +66,8 @@ def main(argv=None):
     parser.add_argument("--engine", choices=("ollama", "llama.cpp"), default="ollama")
     parser.add_argument("--weights", choices=("installed", "ud-iq4-xs"),
                         help="Standalone weights (default: installed Ollama Q4_K_M)")
+    parser.add_argument("--context", type=int, choices=(CONTEXT, PILOT_CONTEXT), default=CONTEXT,
+                        help="Standalone allocation pilot, 4096 by default")
     parser.add_argument("--run-once", action="store_true", help="Authorize one real smoke request")
     parser.add_argument("--run-three", action="store_true",
                         help="Authorize the three-request repeatability test (repeat only)")
@@ -70,6 +77,9 @@ def main(argv=None):
     if args.weights and (args.engine != "llama.cpp" or args.action == "review"):
         parser.error("--weights applies only to llama.cpp dry-run, preflight, smoke or repeat")
     weights = args.weights or "installed"
+    if args.context != CONTEXT and (args.engine != "llama.cpp" or weights != "installed"
+                                    or args.action not in ("dry-run", "preflight", "smoke")):
+        parser.error("8K requires installed llama.cpp weights and dry-run, preflight or smoke")
     if args.resolve and args.action != "review":
         parser.error("--resolve is only valid with review")
     if (args.action == "smoke") != args.run_once:
@@ -83,7 +93,7 @@ def main(argv=None):
             print(json.dumps(repeat_preview(), indent=2))
             return 0
     if args.action == "dry-run":
-        plan = llama_preview(weights) if args.engine == "llama.cpp" else smoke_preview()
+        plan = llama_preview(weights, context=args.context) if args.engine == "llama.cpp" else smoke_preview()
         print(json.dumps(plan, indent=2))
         return 0
     if not Path("src/llmbench/__main__.py").is_file() or not Path("docs/protocol.md").is_file():
@@ -99,14 +109,14 @@ def main(argv=None):
         return evidence.review()
 
     def inspect():
-        return preflight(args.engine, weights) if args.engine == "llama.cpp" else preflight()
+        return preflight(args.engine, weights, context=args.context) if args.engine == "llama.cpp" else preflight()
 
     if args.action in ("smoke", "repeat"):
         previous = {sig: signal.signal(sig, interrupt)
                     for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP)}
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
-            return smoke.run(inspect, args.engine, weights, repeat=args.run_three)
+            return smoke.run(inspect, args.engine, weights, repeat=args.run_three, context=args.context)
         except (OSError, RuntimeError) as error:
             parser.error(str(error))
         finally:

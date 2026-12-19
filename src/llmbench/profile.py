@@ -7,6 +7,7 @@ DIGEST_PREFIX = "2590105c1e3f"
 # First resolved on this desktop in Phase 0. See docs/state.md for provenance.
 DIGEST = "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd"
 CONTEXT = 4096
+PILOT_CONTEXT = 8192
 OUTPUT = 512
 REQUEST_SECONDS = 300
 RELEASE_SECONDS = 45
@@ -52,7 +53,9 @@ def smoke_preview():
     }
 
 
-def llama_preview(weights="installed"):
+def llama_preview(weights="installed", *, context=CONTEXT):
+    if context != CONTEXT and (context != PILOT_CONTEXT or weights != "installed"):
+        raise ValueError("Unsupported standalone context or build")
     if weights == "installed":
         files = {str(MODEL_STORE / "blobs" / f"sha256-{MODEL_LAYER}"): MODEL_LAYER}
         alias, layers = "qwen4-35b-a3b-q4-k-m", 35
@@ -71,13 +74,16 @@ def llama_preview(weights="installed"):
         command=[
             SERVER, "--offline", "--host", "{run_dir}/server.sock", "--no-webui", "--no-agent",
             "-m", next(iter(files)), "--alias", alias, "--device", "ROCm0",
-            "-ngl", str(layers), "-t", "6", "-fa", "on", "-np", "1", "-c", str(CONTEXT),
+            "-ngl", str(layers), "-t", "6", "-fa", "on", "-np", "1", "-c", str(context),
             "-ctk", "q8_0", "-ctv", "q8_0", "-b", "512", "-ub", "512",
             "--jinja", "--reasoning", "off", "--load-mode", "mmap", "--lazy-mode", "on",
             "-ot", "per_layer_token_embd=CPU", "--spec-type", "none", "--no-mmproj",
             "--no-warmup", "--slots", "--log-verbosity", "4",
         ],
     )
+    # Keep the 4K manifests identical for the repeatability evidence check.
+    if context == PILOT_CONTEXT:
+        plan.update(experiment="allocation", context=context)
     plan["body"] = {
         "model": alias, "stream": True, "stream_options": {"include_usage": True},
         "messages": plan["body"]["messages"], "temperature": 0, "max_tokens": OUTPUT,

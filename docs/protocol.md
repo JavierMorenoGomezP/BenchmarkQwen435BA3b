@@ -78,6 +78,14 @@ One load and up to three sequential, independent chats. Ask for the integer sum 
 
 Stop on the first failure, including a bad answer, monitor fault, competing client, resource warning between calls or deadline. No automatic retry or resume. Limit loading to 180 s, each chat to 60 s, recovery to 45 s and total runtime to 720 s including file verification. Apply Phase 1 worker exit and memory recovery criteria. Keep all three results under one run ID and distinguish answer failures from release failures.
 
+## Phase 3 · 8K allocation pilot
+
+Can the passing installed llama.cpp configuration allocate 8,192 tokens, answer the original tiny prompt and release its resources? Require matching verified 4K cold and repeatability records. Use a single fresh worker. Change only `-c 4096` to `-c 8192` relative to the cold smoke. Keep the 35-layer split, q8_0 K/V, Flash Attention, 6 threads, 512 batch and microbatch, lazy CPU embeddings, projector, reasoning and MTP off, temperature zero and 512 output limit.
+
+Require the 8,192-token slot in the worker log and live slot response, then send one streamed request for 19 + 23. Require exactly `42`, a normal stop with valid counts and no reasoning, tools, truncation or resource stop. Require verified worker exit and the same release criteria as Phase 1. Keep all preflight, watchdog, thermal, memory, client and fault checks. Bound loading to 180 s, chat to 300 s, recovery to 45 s and total runtime to 720 s including verification. Stop on failure with no retry or progression.
+
+Compare CPU and GPU KV buffers, baseline-relative VRAM growth, absolute memory minima, swap, pressure, cold timing and recovery with both 4K runs. The 4K repeatability resource extrema include its two warm requests. Record actual prompt occupancy separately. This pilot tests allocation only. Larger allocations and long-input accuracy require separate experiments.
+
 ## Final handoff
 
 Write one tested profile in configs/qwen4.toml and a self-contained AI-Context.md of about 300–500 words. Include the following.

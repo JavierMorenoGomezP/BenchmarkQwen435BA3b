@@ -7,7 +7,7 @@ import time
 
 from . import desktop, evidence, llama, monitor
 from .chat import Chat
-from .profile import (DIGEST, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
+from .profile import (CONTEXT, DIGEST, OUTPUT, PILOT_CONTEXT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
                       llama_preview, repeat_preview, smoke_preview)
 
 
@@ -306,15 +306,22 @@ def check_answer(response):
         raise RuntimeError("Incorrect or empty visible answer")
 
 
-def run(preflight, engine="ollama", weights="installed", *, repeat=False):
+def run(preflight, engine="ollama", weights="installed", *, repeat=False, context=CONTEXT):
+    if context != CONTEXT and (context != PILOT_CONTEXT or repeat or engine != "llama.cpp"
+                               or weights != "installed"):
+        raise RuntimeError("Unsupported allocation pilot")
     if repeat and (engine != "llama.cpp" or weights != "installed"):
         raise RuntimeError("Repeatability requires the installed standalone profile")
     plan = llama_preview(weights) if engine == "llama.cpp" else smoke_preview()
     with evidence.locked():
-        if repeat:
+        if repeat or context == PILOT_CONTEXT:
             prior = evidence.passing_smoke(plan)
             plan = repeat_preview()
             plan["prior_smoke"] = prior
+            if context == PILOT_CONTEXT:
+                prior = evidence.passing_smoke(plan)
+                plan = llama_preview(weights, context=context)
+                plan["prior_repeat"] = prior
         plan["offline"] = False
         record = evidence.Record(plan)
         result = {"run_id": record.path.name, "engine": engine, "status": "failed", "load_observed": False,
@@ -325,6 +332,8 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False):
             result["weights"] = weights
         if repeat:
             result.update(experiment="repeatability", prior_smoke=prior)
+        if context == PILOT_CONTEXT:
+            result.update(experiment="allocation", prior_repeat=prior, requested_context=context)
         started = time.monotonic()
         try:
             report = preflight()
@@ -332,6 +341,8 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False):
             if engine == "llama.cpp" and "llama.cpp" not in report:
                 raise RuntimeError("Missing standalone preflight")
             validate(report)
+            if context == PILOT_CONTEXT and report["llama.cpp"].get("requested_context") != context:
+                raise RuntimeError("Wrong allocation preflight")
             watcher = Watchdog(initial_caps(report["desktop"]))
             supervise(plan, record, result, watcher, report)
             check_answer(result["response"])

@@ -42,14 +42,22 @@ def runs():
 
 
 def passing_smoke(plan):
-    """Find a completed, matching cold run under the same evidence lock."""
+    """Find a matching cold or repeatability pass under the evidence lock."""
+    repeat = plan.get("experiment") == "repeatability"
     for path in reversed(runs()):
         result = json.loads((path / "result.json").read_text())
         if (result.get("status") == "passed" and result.get("release") == "verified"
                 and result.get("load_observed") and (result.get("response") or {}).get("correct")):
             manifest = json.loads((path / "manifest.json").read_text())
+            if repeat:
+                answers = result.get("responses", [])
+                if (len(answers) != 3 or not all(a.get("correct") for a in answers)
+                        or [a.get("case") for a in answers] != [c["case"] for c in plan["cases"]]):
+                    continue
             if manifest["plan"] == {**plan, "offline": False}:
                 return path.name
+    if repeat:
+        raise RuntimeError("No matching verified 4K repeatability pass for allocation pilot")
     raise RuntimeError("No matching verified cold smoke pass for repeatability")
 
 

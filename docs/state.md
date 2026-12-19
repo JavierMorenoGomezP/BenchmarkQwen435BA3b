@@ -1,8 +1,29 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-19 · Phase 2 short repeatability passed.** Installed Q4_K_M under standalone llama.cpp completed 4/4 requests across two worker launches with verified recovery after both. The original Ollama configuration remains at 0/3. No daily default or usable context limit is established.
+**2026-12-19 · Phase 3 passed the 8K allocation pilot.** Standalone llama.cpp with the installed Q4_K_M weights has completed 5/5 short requests with verified recovery after all three worker launches. The original Ollama configuration remains at 0/3. The largest verified allocation is 8,192 tokens. No daily default or usable long-input limit is established.
 
-## Standalone results and decision
+## Phase 3 · Allocation
+
+Run `smoke-20261219T142152.372738Z-790be9c8` used revision `b98d59c` plus the uncommitted pilot changes, with source hashes in the local manifest. The offline preview matched the original cold request and worker arguments except for `-c 8192`. Both the log and live slot confirmed the new allocation. The worker kept the 35/42 layer split and the 16,585.56 MiB GPU model buffer. The sole chat returned exactly `42` with a normal stop, 39 uncached prompt tokens and three generated tokens. No retries.
+
+| Metric | 4K cold smoke | 4K repeatability | 8K pilot |
+| --- | ---: | ---: | ---: |
+| Logged GPU / CPU KV buffers (MiB) | 47.82 / 5.31 | 47.82 / 5.31 | 95.63 / 10.62 |
+| Peak VRAM increase from baseline (GiB) | 17.086 | 17.136 | 16.945 |
+| Minimum free VRAM (GiB) | 6.419 | 6.237 | 6.398 |
+| Minimum available RAM (GiB) | 27.178 | 25.456 | 25.621 |
+| Worker launch to ready (s) | 4.883 | 3.960 | 2.959 |
+| First request to completion (ms) | 1,111 | 638 | 677 |
+| Worker launch to first completed answer (s) | 6.994 | 5.595 | 4.635 |
+| Verified recovery after exit (s) | 3.681 | 3.522 | 3.123 |
+
+The repeatability column includes two warm calls in its resource extrema. Logged KV buffers doubled, adding 47.81 MiB on the GPU and 5.31 MiB on the CPU. Sampling and background load vary. The lower sampled VRAM increase and faster launch in one run do not establish an efficiency gain.
+
+The 8K run took 77.29 s through the final sample, including 69.33 s of prelaunch checks and file verification. First visible answer took 610 ms after dispatch. Prompt processing was 64.21 tok/s. Decode measured 29.64 tok/s over only two intervals. Nine samples showed no swap activity or growth, zero PSI full avg10, CPU peak 52.75 °C, GPU edge/junction/memory peaks 37/48/54 °C and GPU power peak 79 W. No warnings or detected faults. Worker exit code zero. Memory recovered within tolerances.
+
+**Next decision.** Test one 16,384-token allocation with the same small cold prompt and fixed controls in a separate experiment. No automatic progression. Filling a window and validating retrieval require independent tests. All 53 offline tests passed for this pilot.
+
+## Phase 1 and 2 standalone results
 
 Keep 35 GPU layers, lazy CPU embeddings, q8_0 KV, six threads, 512 output budget, temperature zero, thinking and MTP off, and no projector. Both 4,096-context tests used the installed GGUF and ROCm0 with the 272 W cap. The server confirmed 35/42 layers offloaded, a 16,585.56 MiB GPU model buffer and CPU mappings of 3,851.49 and 13,428.04 MiB. Mappings are distinct from resident RAM. Several settings changed together from the Ollama runs.
 
@@ -17,7 +38,6 @@ Keep 35 GPU layers, lazy CPU embeddings, q8_0 KV, six threads, 512 output budget
 - **Resources.** Across 12 samples per run, minimum free VRAM was 6.419 and 6.237 GiB, minimum available RAM 27.178 and 25.456 GiB, peak PSI full avg10 0.02% and 0%. No swap activity during monitoring. CPU peaks were 54.75 and 53.875 °C, GPU edge/junction/memory peaks 36/46/54 and 37/48/54 °C, sampled GPU power peaks 59 and 83 W. Brief peaks can escape sampling. No warnings, recorded faults or retries. Both workers exited with code zero. Recovery verified in 3.681 and 3.522 s.
 - **Interpretation.** The warm repeat reused 35 prompt tokens and the changed input reused 13. Only two distinct arithmetic prompts were tested. Each response had three generated tokens. Both original JSON results overstate `generation_tok_s` by 50% because the pinned server times only two decode intervals. The table uses the server logs. The scorer now excludes the first token from decode throughput and keeps the full output count. Original evidence is unchanged. No sustained speed, long-input accuracy or application reliability claim follows.
 - **Verification.** 49 offline tests passed after the scoring fix. The new `repeat` command previews offline unless explicitly authorized with `--run-three`. The [evidence table](evidence.csv) links the two runs to their fixtures. No download, model change or larger context was needed.
-- **Next decision.** A separate Phase 3 pilot can test an 8,192-token allocation with the same tiny cold prompt and fixed controls. That measures allocation headroom only. No automatic progression.
 
 ## Phase 1 Ollama evidence
 

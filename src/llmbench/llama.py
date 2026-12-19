@@ -162,9 +162,11 @@ class Server:
             if response.status != 200:
                 raise RuntimeError(f"Slot check returned HTTP {response.status}")
             slots = json.loads(response.read(65536), parse_constant=ollama.reject_constant)
+            context = self.plan.get("context", CONTEXT)
             if (not isinstance(slots, list) or len(slots) != 1
-                    or slots[0].get("n_ctx") != CONTEXT or slots[0].get("is_processing") is not False):
-                raise RuntimeError("Expected one idle 4096-token slot")
+                    or not isinstance(slots[0], dict) or slots[0].get("n_ctx") != context
+                    or slots[0].get("is_processing") is not False):
+                raise RuntimeError(f"Expected one idle {context}-token slot")
             return True
         finally:
             conn.close()
@@ -182,7 +184,16 @@ class Server:
             raise RuntimeError("Lazy embedding reads unverified")
         if monitor.FAULT.search(logs):
             raise RuntimeError("Server reported a load fault. Inspect server.log")
-        return {"context": CONTEXT, "gpu_layers": int(layers[1]), "total_layers": int(layers[2]),
+        context = self.plan.get("context", CONTEXT)
+        kv = {}
+        for device, size in re.findall(r"(CPU|ROCm0) KV buffer size\s*=\s*([\d.]+) MiB", logs):
+            kv.setdefault(device, []).append(float(size))
+        if self.plan.get("experiment") == "allocation":
+            logged = re.search(r"n_slots = 1, n_ctx_slot = (\d+)", logs)
+            if not logged or int(logged[1]) != context:
+                raise RuntimeError("Worker log does not confirm the requested context")
+        return {"context": context, "kv_buffers_mib": kv,
+                "gpu_layers": int(layers[1]), "total_layers": int(layers[2]),
                 "rocm_model_mib": float(gpu[1]), "cpu_mapped_mib": list(map(float, mapped)),
                 "lazy_embeddings": True}
 

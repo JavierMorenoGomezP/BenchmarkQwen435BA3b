@@ -75,10 +75,10 @@ def receive(response, plan, stats, start):
     raise RuntimeError("Too many stream chunks")
 
 
-def llama_metrics(usage, timings):
+def llama_metrics(usage, timings, context=CONTEXT):
     prompt = usage.get("prompt_tokens")
     generated = usage.get("completion_tokens")
-    if (type(prompt) is not int or not 0 < prompt <= CONTEXT - OUTPUT
+    if (type(prompt) is not int or not 0 < prompt <= context - OUTPUT
             or type(generated) is not int or not 0 < generated <= OUTPUT):
         raise ValueError("Invalid llama.cpp token counts")
     data = {"prompt_tokens": prompt, "generation_tokens": generated}
@@ -121,7 +121,7 @@ def receive_llama(response, plan, stats, start):
             if not stats["done_reason"]:
                 raise ValueError("Missing finish reason")
             stats["correct"] = stats["answer"].strip() == plan["expected_text"]
-            stats.update(llama_metrics(usage, timings))
+            stats.update(llama_metrics(usage, timings, plan.get("context", CONTEXT)))
             return
         chunk = json.loads(payload, parse_constant=ollama.reject_constant)
         if chunk.get("error") or chunk.get("model") != plan["body"]["model"]:
