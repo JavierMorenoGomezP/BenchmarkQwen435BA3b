@@ -154,6 +154,16 @@ Keep the placement watchdog and first-warning stops, including the 3 GiB free VR
 
 Compare paired request times, median and range, first text, prompt and output rates, startup, power and headroom. The primary metric excludes preflight and loading. Flag Vulkan for review only after six passes, at least two faster pairs and at least 5% lower median latency. Keep launch-to-answer times separately, particularly for first-use compilation. The result applies to this 32K workload only.
 
+### Step C · Embedded drafting at 32K
+
+Can Qwen 4's embedded prediction layer reduce total request time for the same structured output without losing correctness or resource margin? Plain `mtp` previews offline. Only `mtp --run-six` authorizes the six fresh, serial workers. Under the run lock require the verified Step A 32K pairs, the latest six Step B attempts and a completed matching summary retaining ROCm. Regenerate trusted fixtures and verify the saved plans, scores, timing and recovery. Use the same three ROCm inputs and exact counts from Step B. Never execute saved output.
+
+Hold ROCm0, the installed Q4_K_M GGUF, 37/42 placement, lazy CPU embedding table, 32,768 context, q8_0 KV, Flash Attention, 512 batch and microbatch, six threads, temperature zero, 1,024 output limit, thinking off and no projector fixed. Test off/2, 2/off and off/2 for seeds 84101–84103. The active mode uses `--spec-type draft-mtp --spec-draft-n-max 2` and requests q8_0 draft K/V. The same file provides the prediction layer. No external model or automatic fallback.
+
+Retain Step B time limits (1,200 s total, 720 per case, 180 load, 30 sizing, 300 chat, 45 release) and hardware stops. Verify the pinned ROCm runtime and device, model, layer split, logged KV types, at least 14 GiB of dedicated VRAM consumption and explicit drafting mode before chat. Stop at the first warning, 3 GiB or less free VRAM, uncertainty, timeout, interruption, incorrect answer or failed recovery. Each chat must complete normally, evaluate the exact input with zero reuse and return all 12 records correctly. After release check draft counts from timings or worker logs. Require positive proposals when enabled, none when disabled, valid accepted counts and agreement when both sources report them. A zero acceptance rate with confirmed proposals is a valid measurement. No retries, resume or automatic progression.
+
+Save `.local/smoke/mtp-<id>.json` and individual worker evidence. Compare all three paired request times, median latency excluding startup, first text, prompt and output rates, startup, power and memory. Report accepted tokens divided by proposed tokens pooled across active workers. Flag MTP for review on this task only after six passes, at least two faster pairs and at least 5% lower median request time. A faster generation rate alone does not establish a lower request time.
+
 ## Final handoff
 
 Write one tested profile in configs/qwen4.toml and a self-contained AI-Context.md of about 300–500 words. Include the following.

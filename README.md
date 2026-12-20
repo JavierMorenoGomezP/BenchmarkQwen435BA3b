@@ -136,7 +136,7 @@ The [comparison](docs/protocol.md#fixed-input-comparison) stops at the first fai
 
 #### Final comparison for this desktop (completed through request 9)
 
-The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact and use [Step B](#step-b--rocm-and-vulkan-at-32k) for the next run. The original command below is retained for reproducibility.
+The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. Step B is complete and [Step C](#step-c--embedded-drafting-at-32k) is next. The original command below is retained for reproducibility.
 
 The 37-layer candidate passed the short comparison. Preview the final placement batch offline with `PYTHONPATH=src python3 -B -m llmbench confirm`. Close unnecessary programs, leave Ollama idle, then run this once from a terminal.
 
@@ -171,9 +171,22 @@ cd ~/Projects/BenchmarkQwen435BA3b &&
 PYTHONPATH=src python3 -B -m llmbench backend --run-six
 ```
 
-Allow roughly 4–7 minutes based on ROCm timings, with a 20-minute overall limit. Vulkan startup and performance are unmeasured. The script checks the pinned libraries and both device listings before the first load. It refuses to substitute another GPU or backend. The first resource warning, verification error, wrong answer or uncertain release stops the batch. Press Ctrl+C once to interrupt and wait for cleanup.
+Allow roughly 4–7 minutes based on ROCm timings, with a 20-minute overall limit. The [Step B results](docs/state.md#step-b--rocm-wins-at-32k) favor ROCm for this workload. The script checks the pinned libraries and both device listings before the first load. It refuses to substitute another GPU or backend. The first resource warning, verification error, wrong answer or uncertain release stops the batch. Press Ctrl+C once to interrupt and wait for cleanup.
 
 The script prints the comparison and saves `.local/smoke/backend-<id>.json` with links to the individual runs. Keep partial evidence after a stop. No service settings change and no automatic retries.
+
+### Step C · Embedded drafting at 32K
+
+Compare ordinary decoding with the installed model proposing up to two tokens at a time for verification. The [protocol](docs/protocol.md#step-c--embedded-drafting-at-32k) reuses the three Step B inputs on ROCm with 37 GPU layers and thinking off. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mtp`. No new model or install is needed.
+
+Close other applications, leave Ollama idle and run once in a terminal.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench mtp --run-six
+```
+
+Allow roughly 4–7 minutes including the first integrity scan, with a 20-minute overall limit. One worker runs at a time. The first fault, warning, unverified drafting mode, incorrect answer or uncertain release stops the batch. Press Ctrl+C once and wait for cleanup to interrupt. The console prints the result. Keep `.local/smoke/mtp-<id>.json` and the linked run folders after any stop or reboot. Review partial evidence before another run. There is no automatic retry.
 
 ### Review
 

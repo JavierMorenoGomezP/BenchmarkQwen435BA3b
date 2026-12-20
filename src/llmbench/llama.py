@@ -286,15 +286,28 @@ class Server:
         result = {"context": context, "kv_buffers_mib": kv,
                   "gpu_layers": int(layers[1]), "total_layers": int(layers[2]),
                   "cpu_mapped_mib": list(map(float, mapped)), "lazy_embeddings": True}
-        if self.plan.get("backend_test"):
+        if self.plan.get("backend_test") or self.plan.get("mtp_test"):
             devices = re.findall(r"using device (\S+) \(([^\n]+)", logs)
             buffers = re.findall(r"\b((?:ROCm|Vulkan|CUDA)\d+) model buffer size", logs)
+            types = re.findall(r"\b[KV] \((\w+)\):", logs)
+            drafting = bool(self.plan.get("draft_max"))
+            # The embedded prediction layer can allocate additional K/V buffers.
+            if self.plan.get("mtp_test"):
+                off = "no implementations specified for speculative decoding" in logs
+                active = ("adding speculative implementation 'draft-mtp'" in logs
+                          or "creating MTP draft context against the target model" in logs)
+                if (active != drafting or off == drafting
+                        or not re.search(r"qwen4exp\.nextn_predict_layers\s+u32\s+=\s+1\b", logs)
+                        or (drafting and "unused tensor blk.40.nextn." in logs)):
+                    raise RuntimeError("Cannot verify requested MTP mode in server.log")
+                result.update(mtp_enabled=drafting, kv_types=types)
             if (len(devices) != 1 or devices[0][0] != selected
                     or not re.match(r"AMD Radeon RX 7900 XTX\b", devices[0][1])
                     or any(pci != "0000:03:00.0" for pci in re.findall(r"\b\w{4}:\w\w:\w\w\.\d", devices[0][1]))
                     or buffers != [selected] or set(kv) != {"CPU", selected}
                     or not re.search(r"flash_attn\s*=\s*enabled", logs)
-                    or re.findall(r"\b[KV] \((\w+)\):", logs) != ["q8_0"] * 4):
+                    or len(types) < 4 or len(types) % 2 or (not drafting and len(types) != 4)
+                    or set(types) != {"q8_0"}):
                 raise RuntimeError(f"Unverified {selected} placement, Flash Attention or q8_0 KV")
             result.update(device=selected, gpu_model_mib=float(gpu[1]))
         else:

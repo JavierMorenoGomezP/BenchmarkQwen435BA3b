@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from . import console, desktop, evidence, llama, monitor, workload
+from . import console, desktop, evidence, llama, monitor, mtp, workload
 from .chat import Chat
 from .profile import (ALLOCATION_CONTEXTS, CONTEXT, DIGEST, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
                       WORKLOAD_CONTEXTS, llama_preview, repeat_preview, smoke_preview, workload_preview)
@@ -105,7 +105,7 @@ def observe(result, packet):
         result["model"] = packet["model"]
     if packet["faults"]:
         raise RuntimeError(" / ".join(packet["faults"]))
-    if (result.get("placement_test") or result.get("backend_test")) and (
+    if (result.get("placement_test") or result.get("backend_test") or result.get("mtp_test")) and (
             packet["warnings"] or sample["free_vram_bytes"] <= 3 * desktop.GIB):
         result["stop_sample"] = packet
         raise RuntimeError("Placement resource warning. Stop the batch")
@@ -343,7 +343,7 @@ def standalone(plan, record, result, watcher):
                 continue
             if any(w.endswith(" warning") for w in packet["warnings"]):
                 raise RuntimeError("Resource warning before chat")
-            if plan.get("backend_test"):
+            if plan.get("backend_test") or plan.get("mtp_test"):
                 occupied = result["baseline"]["free_vram_bytes"] - result["last"]["free_vram_bytes"]
                 if occupied < 14 * desktop.GIB:
                     raise RuntimeError("Cannot confirm dedicated VRAM residency for the 37-layer worker")
@@ -461,6 +461,9 @@ def attempt(plan, preflight, prior, *, as_json=False):
         result.update(placement_test=True, requested_gpu_layers=plan["gpu_layers"])
     if plan.get("backend_test"):
         result.update(backend_test=True, requested_device=plan["device"], requested_gpu_layers=plan["gpu_layers"])
+    if plan.get("mtp_test"):
+        result.update(mtp_test=True, draft_max=plan["draft_max"], requested_device=plan["device"],
+                      requested_gpu_layers=plan["gpu_layers"])
     watcher = None
     if engine == "llama.cpp":
         result["weights"] = weights
@@ -495,6 +498,9 @@ def attempt(plan, preflight, prior, *, as_json=False):
         watcher = Watchdog(initial_caps(report["desktop"]))
         supervise(plan, record, result, watcher, report)
         check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT)
+        if plan.get("mtp_test"):
+            log = (record.path / "server.log").read_text(errors="replace")
+            result["drafting"] = mtp.counters(result["response"], log, plan["draft_max"])
         if "comparison_id" in plan:
             answer = result["response"]
             if answer.get("cached_tokens") != 0:

@@ -6,7 +6,7 @@ import sys
 import time
 from uuid import uuid4
 
-from . import backend, confirmation, desktop, evidence, llama, monitor, placement, profile, smoke, workload
+from . import backend, confirmation, desktop, evidence, llama, monitor, mtp, placement, profile, smoke, workload
 
 
 def preview():
@@ -66,11 +66,15 @@ def power_stats(directory, response):
             for name, rows in groups.items() if rows}
 
 
-def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, backend_test=False):
-    if sum((five, run_six, confirm, backend_test)) > 1 or (candidate is not None and not run_six):
+def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, backend_test=False, mtp_test=False):
+    if sum((five, run_six, confirm, backend_test, mtp_test)) > 1 or (candidate is not None and not run_six):
         raise ValueError("Choose only one experiment")
     placement_test = run_six or confirm
-    if backend_test:
+    paired = backend_test or mtp_test
+    if mtp_test:
+        plans = mtp.plans()
+        prefix = "mtp"
+    elif backend_test:
         plans = backend.plans()
         prefix = "backend"
     elif confirm:
@@ -94,12 +98,21 @@ def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, 
         boot = monitor.boot_id()
         batch = {"id": batch_id, "windows": [p["context"] for p in plans],
                  "references": refs, "runs": [], "status": "incomplete"}
-        if backend_test:
-            controls = backend.controls(refs)
-            batch.update(devices=profile.BACKEND_ORDER, controls=[r["run_id"] for r in controls])
+        if paired:
+            if mtp_test:
+                batch["prior_backend"], controls = mtp.controls(refs)
+                batch["draft_max_in_order"] = profile.MTP_ORDER
+            else:
+                controls = backend.controls(refs)
+                batch["devices"] = profile.BACKEND_ORDER
+            batch["controls"] = [r["run_id"] for r in controls]
             for plan, control in zip(plans, controls, strict=True):
                 plan.update(target_prompt_tokens=control["prompt_tokens"], tolerance_tokens=0,
-                            prior_confirmation=control["run_id"])
+                            source_workload=control["run_id"])
+                if backend_test:
+                    plan["prior_confirmation"] = control["run_id"]
+                else:
+                    plan["prior_backend"] = batch["prior_backend"]
         if placement_test:
             batch.update(control=placement.control(refs), gpu_layers_in_order=[p["gpu_layers"] for p in plans],
                          candidate=candidate)
@@ -123,20 +136,21 @@ def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, 
                     plan["prior_placement"] = batch["prior_placement"]
             if confirm and index % 2 == 0:
                 confirmation.match_pair(plan, batch["runs"][-1])
-            source = plan["prior_confirmation"] if backend_test else refs[context if confirm else 16384]
+            source = plan["source_workload"] if paired else refs[context if confirm else 16384]
             plan.update(comparison_id=batch_id, comparison_index=index, source_workload=source,
                         prior_workload=refs[context])
             approximate = "about " if plan["tolerance_tokens"] else ""
+            mode = ("  |  MTP 2" if plan.get("draft_max") else "  |  MTP off") if mtp_test else ""
             print(f"\n[{index}/{len(plans)}]  {plan.get('device', 'ROCm0')}  |  "
                   f"{plan['gpu_layers']} GPU layers  |  {context // 1024}K window  |  "
-                  f"{approximate}{plan['target_prompt_tokens']:,} input tokens  |  thinking off",
+                  f"{approximate}{plan['target_prompt_tokens']:,} input tokens  |  thinking off{mode}",
                   file=sys.stderr, flush=True)
 
             def inspect():
                 nonlocal verified
                 options = {"device": plan["device"]} if backend_test else {}
                 report = preflight("llama.cpp", "installed", context=context, verified=verified, **options)
-                if placement_test or backend_test:
+                if placement_test or paired:
                     report["llama.cpp"]["requested_gpu_layers"] = plan["gpu_layers"]
                 if verified is None and not report["inventory_blockers"]:
                     verified = report["llama.cpp"]
@@ -146,7 +160,9 @@ def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, 
             row = {"context": context, "run_id": result["run_id"], "status": result["status"],
                    "gpu_layers": plan["gpu_layers"], "release": result["release"]}
             batch["runs"].append(row)
-            if backend_test:
+            if mtp_test:
+                row["draft_max"] = plan["draft_max"]
+            if paired:
                 row["device"] = plan["device"]
             if result["status"] != "passed" or result["release"] != "verified":
                 row["reason"] = result.get("reason", "Unverified release")
@@ -155,7 +171,9 @@ def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, 
                 print("Comparison stopped. No further requests.", file=sys.stderr)
                 return 1
             response = result["response"]
-            if backend_test:
+            if mtp_test:
+                row.update(result["drafting"])
+            if paired:
                 row.update(observed_device=result["model"]["device"], load_s=result["load_s"],
                            launch_to_answer_s=result["load_to_answer_end_s"])
             row.update(first_visible_s=response["first_visible_s"], elapsed_s=response["elapsed_s"],
@@ -164,9 +182,9 @@ def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, 
                        generation_tok_s=response["generation_tok_s"], prompt_tok_s=response["prompt_tok_s"],
                        free_vram_bytes=result["min"]["free_vram_bytes"],
                        power=power_stats(path.parent / result["run_id"], response))
-            if placement_test or backend_test:
+            if placement_test or paired:
                 row.update(placement.observations(path.parent / result["run_id"], result))
-            if confirm or backend_test:
+            if confirm or paired:
                 row.update(seed=plan["seed"], prompt_sha256=result["input"]["prompt_sha256"],
                            cached_tokens=response["cached_tokens"])
                 if context == 131072 and plan["gpu_layers"] == 35 and row["free_vram_bytes"] <= 4 * desktop.GIB:
@@ -176,7 +194,9 @@ def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, 
                     return 1
             evidence.save(path, batch)
             llama.verify_files(verified, plan)
-        if backend_test:
+        if mtp_test:
+            batch["screening"] = mtp.evaluate(batch["runs"])
+        elif backend_test:
             batch["screening"] = backend.evaluate(batch["runs"])
         elif confirm:
             batch["screening"] = confirmation.evaluate(batch["runs"])
@@ -184,13 +204,22 @@ def run(preflight, *, five=False, run_six=False, candidate=None, confirm=False, 
             batch["screening"] = placement.evaluate(batch["runs"], candidate)
         batch["status"] = "passed"
         evidence.save(path, batch)
-        print("\nDevice     Layers   Window   First text   Request   Output tok/s   Free VRAM")
+        print(("\nMode   " if mtp_test else "\nDevice ") + "    Layers   Window   First text   Request   Output tok/s   Free VRAM")
         for row in batch["runs"]:
-            print(f"{row.get('device', 'ROCm0'):<10} {row['gpu_layers']:>6}   {row['context'] // 1024:>4}K   "
+            label = row.get("device", "ROCm0")
+            if mtp_test:
+                label = "MTP 2" if row["draft_max"] else "MTP off"
+            print(f"{label:<10} {row['gpu_layers']:>6}   {row['context'] // 1024:>4}K   "
                   f"{row['first_visible_s']:>8.2f} s  "
                   f"{row['elapsed_s']:>7.2f} s  {row['generation_tok_s']:>12.2f}   "
                   f"{row['free_vram_bytes'] / 2**30:>6.2f} GiB")
-        if backend_test:
+        if mtp_test:
+            screen = batch["screening"]
+            for name, group in screen["medians"].items():
+                print(f"{name}   median {group['elapsed_s']:.2f} s   output {group['generation_tok_s']:.2f} tok/s")
+            print(f"MTP won {screen['mtp_wins']}/3 pairs. Median time saved {screen['median_reduction_pct']:+.2f}%. "
+                  f"Drafts accepted {screen['acceptance_pct']:.1f}%. {screen['decision']}.")
+        elif backend_test:
             screen = batch["screening"]
             for device, group in screen["by_device"].items():
                 print(f"{device}   median {group['median_s']:.2f} s   input {group['prompt_tok_s']:.1f} tok/s"

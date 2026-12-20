@@ -6,11 +6,17 @@ from statistics import median
 from . import confirmation, desktop, evidence, placement, profile, workload
 
 
-def plans():
+def matched_plans():
     cases = confirmation.plans()[:6]
-    for plan, device in zip(cases, profile.BACKEND_ORDER, strict=True):
+    for plan in cases:
         profile.set_placement(plan, 37, 37)
         del plan["confirmation"], plan["placement_test"], plan["candidate"]
+    return cases
+
+
+def plans():
+    cases = matched_plans()
+    for plan, device in zip(cases, profile.BACKEND_ORDER, strict=True):
         cmd = plan["command"]
         cmd[cmd.index("--device") + 1] = device
         plan.update(backend_test=True, device=device, placement=f"{device} with lazy CPU embeddings",

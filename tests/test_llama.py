@@ -25,13 +25,15 @@ load_tensors:        ROCm0 model buffer size = 18000.10 MiB
 """
 
 
-def stream(model="qwen4-35b-a3b-q4-k-m", delta=None, end=True, prompt=25, generated=2, cache=None):
+def stream(model="qwen4-35b-a3b-q4-k-m", delta=None, end=True, prompt=25, generated=2, cache=None, drafting=None):
     rows = [
         {"choices": [{"delta": delta or {"content": "42"}, "finish_reason": None}]},
         {"choices": [{"delta": {}, "finish_reason": "stop"}]},
         {"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": generated},
          "timings": {"prompt_n": prompt, "predicted_n": generated, "prompt_ms": 100, "predicted_ms": 50}},
     ]
+    if drafting is not None:
+        rows[-1]["timings"].update(drafting)
     if cache is not None:
         rows[-1]["timings"]["cache_n"] = cache
     data = "".join("data: " + json.dumps(dict(row, model=model)) + "\n\n" for row in rows)

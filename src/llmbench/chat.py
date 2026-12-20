@@ -122,6 +122,10 @@ def receive_llama(response, plan, stats, start):
                 raise ValueError("Missing finish reason")
             stats.update(llama_metrics(usage, timings, plan.get("context", CONTEXT),
                                        plan["body"].get("max_tokens", OUTPUT)))
+            if plan.get("mtp_test"):
+                for key in ("draft_n", "draft_n_accepted"):
+                    if key in timings:
+                        stats[key] = timings[key]
             if plan.get("experiment") == "workload":
                 stats.update(workload.score(stats["answer"], plan["expected"]))
                 stats["occupancy_verified"] = (

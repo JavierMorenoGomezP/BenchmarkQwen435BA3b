@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-20 · Step A closed for 32K.** All three 32K pairs favored 37 GPU layers with a 10.04% reduction in median request time. The 128K block stopped on one incorrect record. No common placement or reliable long-input limit was established. Use 37 only for the next 32K ROCm/Vulkan comparison. No further Step A run is needed for that decision.
+**2026-12-20 · Step B complete.** Keep standalone llama.cpp on ROCm with 37 GPU layers for 32K experiments. The earlier 128K retrieval error remains unresolved. No further Step A or B run is needed for the next decision. Step C compares embedded multi-token prediction (MTP) with ordinary decoding at 32K. No final default has been selected.
 
 ## Progress and next decision
 
@@ -11,7 +11,8 @@
 | 2 · Repeatability | A cold request and two warm requests passed at 4K. Warm calls reused part of the prompt. |
 | 3 · Capacity | Short prompts passed at 8K and 16K. Across the standalone short tests 7/7 answers were correct, with 4/5 successful releases. Keep the three prelaunch blocks and earlier 16K recovery timeout in the record. Then 5/5 increasing-input and 5/5 fixed-input requests passed with verified release. These share the same 12 targets. |
 | 3 · Placement | Two six-request screens passed. The [confirmation](#placement-test-and-remaining-plan) verified 37 at 32K. One retrieval error ended the 128K series early. |
-| Next · Backend | Compare ROCm and Vulkan at 32K in one bounded batch. Keep 128K outside this experiment. |
+| 3 · Backend | ROCm won 3/3 pairs at 32K. Both backends passed accuracy and recovery checks. |
+| Next · Drafting | Compare MTP off and up to two draft tokens on the same structured requests. |
 
 ## Local evidence
 
@@ -105,13 +106,31 @@ Owner batch `compare-bd8ecdd6c9d24c6f88ca0309c79cc2a4` ran in descending order i
 - **128K.** Seed 84201 (98,398 tokens) passed at both placements in 94.79 s at 35 and 88.57 s at 37. The next 37-layer request, `3101ee02`, evaluated all 98,386 tokens of seed 84202 and ended normally at 359 output tokens in 88.73 s. It matched 11/12 records. For record 8, `INC-466433`, the ID and service were right. The correct team, minutes and action were cobalt, 50 and rotate. The response gave jade, 120 and rollback, a combination present in two other orders incidents. This is a content error. The same seed never ran with 35 layers, so placement causation is unknown. No accuracy or placement recommendation follows at 128K.
 - **Health.** Across 496 samples no resource warnings, fatal faults or swap movement. Minimum available RAM was 26.79 GiB. Free VRAM at 128K reached 4.76 GiB with 35 and 3.86 GiB with 37. Peak PSI full avg10 was 0.01%, CPU 65.375 °C and GPU edge/junction/memory 59/84/72 °C. With the cap still set to 272 W, 92/325 prompt and 0/83 generation readings exceeded it, peaking at 323 W. The cause remains unresolved. One nonfatal AMDGPU SVM workqueue message occurred in `09ed7831`.
 
-**Next · Step B at 32K.** Run `PYTHONPATH=src python3 -B -m llmbench backend --run-six`. The [backend protocol](protocol.md#step-b--backend-comparison) requires the completed 32K block and preserves the 128K failure. The command alternates three ROCm/Vulkan pairs with the same three inputs and 37 GPU layers. It checks both runtimes before loading and saves `.local/smoke/backend-<id>.json`. The installed Vulkan library, loader and Radeon driver files were fingerprinted. GPU devices were unavailable in the coding environment, so live discovery and Vulkan viability remain unverified. The offline preview and 114 tests passed. No inference was run during implementation.
+### Step B · ROCm wins at 32K
 
-1. **Backend.** Review paired latency, rates, startup, power and headroom before selecting a backend for further trials. No service changes or automatic promotion.
+I checked `backend-5bbd517ed380488480b6d0a33520fbc4` against the six manifests, source hashes in `f5a0c50`, regenerated requests, independent rescoring, server logs, sampled power, worker exits and recovery. The [sanitized records](evidence.csv) cover all six attempts. The standalone worker used installed Q4_K_M, 37/42 layers on the 7900 XTX, lazy CPU embeddings, q8_0 KV, Flash Attention, 32,768 context and thinking and drafting off. Both devices used about 17,503 MiB for GPU model buffers and 382.5 MiB for GPU KV. All three pairs evaluated the same uncached inputs (24,608, 24,626 and 24,598 tokens). Each pair returned identical text (355, 358 and 356 output tokens respectively). All 72 record checks passed across 36 distinct targets.
+
+| Three fresh workers per backend | ROCm | Vulkan |
+| --- | ---: | ---: |
+| Median request time (range), s | 22.43 (22.42–22.52) | 29.22 (29.10–29.65) |
+| Median first visible text, s | 14.30 | 20.08 |
+| Median prompt / generation, tokens/s | 1,721 / 43.74 | 1,226 / 38.66 |
+| Median load / launch to answer end, s | 1.93 / 26.46 | 4.93 / 36.16 |
+| Minimum free VRAM / available RAM, GiB | 5.50 / 27.02 | 5.97 / 27.12 |
+| Peak CPU / GPU junction, °C | 63.1 / 77 | 64.5 / 74 |
+
+ROCm saved 6.67, 7.13 and 6.80 s per pair. Its median request took 23.2% less time relative to Vulkan. Equivalently, the batch's Vulkan change relative to ROCm is −30.27% time saved. The gap before first text accounts for about 5.78 of the 6.79 s median difference. Vulkan saved about 0.47 GiB of VRAM. Mesa disk shader caching was disabled for the Vulkan child. Startup and first use may include compilation. Warm sessions, other tasks, Ollama service performance and other context lengths remain open.
+
+All six exited zero and verified release in 3.26–4.01 s. No monitoring warnings, swap growth, memory PSI full avg10, SVM errors or new fatal diagnostics. The integrated display boot advisory was unchanged. Both backends logged the fused top-k fallback. The cap setting remained 272 W. Sampled prompt power exceeded it in 7/42 ROCm and 9/59 Vulkan samples, peaking at 297 and 315 W respectively. No decode samples exceeded it (0/24 and 0/28). Sample means before and after first text were 241/153 W on ROCm and 193/90 W on Vulkan. These sparse readings do not establish energy per request or why peaks exceeded the configured cap.
+
+### Next · Step C at 32K
+
+Run `PYTHONPATH=src python3 -B -m llmbench mtp --run-six` once. The [Step C protocol](protocol.md#step-c--embedded-drafting-at-32k) holds the three inputs fixed. The installed server advertises `draft-mtp`, draft length and draft K/V options. The GGUF logs show one NextN prediction block, ignored in Step B. No additional weights are needed for this trial. Hardware viability, actual draft counts and benefit are still unknown. The offline preview and 121 tests passed. A read-only replay verified the six Step B prerequisites, all regenerated inputs and the three undrafted ROCm log checks. No new inference ran during implementation.
+
+1. **Drafting.** Review acceptance, memory, generation speed and total request time. Consider code and prose separately after verifying that drafting works with the installed build. Keep the original Ollama profile stopped. A future Ollama handoff needs independently verified equivalent controls and a live service test.
 2. **Long inputs.** Revisit the 128K content failure during quality work only if long-document accuracy is required. A matched comparison on the same failing case would be needed to investigate placement sensitivity.
-3. **Drafting.** Evaluate speculative decoding separately on code and prose only after verifying build support. Keep the original Ollama profile stopped. A future Ollama handoff needs independently verified equivalent controls and a live service test.
-4. **Phase 4 · Quality and budget.** Compare thinking off and the lowest verified effort at identical budgets on scored multi-step, code, structured output and retrieval tasks. Then vary output allowance and measure truncation, quality and time to usable text. Verify the controls on the chosen engine.
-5. **Phase 5 · Confirmation.** Freeze a candidate and test unseen records, repeated cold and warm runs, and a monitored 10-minute normal desktop session. Extend only after review. Publish a machine-readable profile and standalone AI-Context.md only for a validated execution path, with measured limits and unknowns.
+3. **Phase 4 · Quality and budget.** Compare thinking off and the lowest verified effort at identical budgets on scored multi-step, code, structured output and retrieval tasks. Then vary output allowance and measure truncation, quality and time to usable text. Verify the controls on the chosen engine.
+4. **Phase 5 · Confirmation.** Freeze a candidate and test unseen records, repeated cold and warm runs, and a monitored 10-minute normal desktop session. Extend only after review. Publish a machine-readable profile and standalone AI-Context.md only for a validated execution path, with measured limits and unknowns.
 
 ### What the installed model uses
 

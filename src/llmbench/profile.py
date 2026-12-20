@@ -37,6 +37,7 @@ VULKAN_FILES = {
     "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.341": "def4af45e9e5784cf65eaaaa289530a5c73546b01015da4c0920ef0a144fe189",
 }
 BACKEND_ORDER = ("ROCm0", "Vulkan0", "Vulkan0", "ROCm0", "ROCm0", "Vulkan0")
+MTP_ORDER = (0, 2, 2, 0, 0, 2)
 
 
 def smoke_preview():
