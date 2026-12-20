@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import desktop, evidence, llama, ollama, smoke
-from .profile import CONTEXT, PILOT_CONTEXT, llama_preview, repeat_preview, smoke_preview
+from .profile import ALLOCATION_CONTEXTS, CONTEXT, llama_preview, repeat_preview, smoke_preview
 
 
 def preflight(engine="ollama", weights="installed", *, context=CONTEXT):
@@ -30,10 +30,10 @@ def preflight(engine="ollama", weights="installed", *, context=CONTEXT):
             blockers.append("Local-only Ollama configuration unverified")
         if weights == "installed" and (model or {}).get("weight_quantization") != "Q4_K_M":
             blockers.append("Installed Q4_K_M weights unverified")
-        if context == PILOT_CONTEXT:
+        if context in ALLOCATION_CONTEXTS:
             limit = (model or {}).get("context_limit")
             if type(limit) is not int or limit < context:
-                blockers.append("Advertised context insufficient for allocation pilot")
+                blockers.append(f"Cannot confirm advertised support for {context} tokens")
         if blockers:
             extra["llama.cpp"] = {"weights": weights, "skipped": "Service or model checks failed"}
         else:
@@ -66,8 +66,8 @@ def main(argv=None):
     parser.add_argument("--engine", choices=("ollama", "llama.cpp"), default="ollama")
     parser.add_argument("--weights", choices=("installed", "ud-iq4-xs"),
                         help="Standalone weights (default: installed Ollama Q4_K_M)")
-    parser.add_argument("--context", type=int, choices=(CONTEXT, PILOT_CONTEXT), default=CONTEXT,
-                        help="Standalone allocation pilot, 4096 by default")
+    parser.add_argument("--context", type=int, choices=(CONTEXT, *ALLOCATION_CONTEXTS), default=CONTEXT,
+                        help="Standalone context in tokens, 4096 by default")
     parser.add_argument("--run-once", action="store_true", help="Authorize one real smoke request")
     parser.add_argument("--run-three", action="store_true",
                         help="Authorize the three-request repeatability test (repeat only)")
@@ -79,7 +79,7 @@ def main(argv=None):
     weights = args.weights or "installed"
     if args.context != CONTEXT and (args.engine != "llama.cpp" or weights != "installed"
                                     or args.action not in ("dry-run", "preflight", "smoke")):
-        parser.error("8K requires installed llama.cpp weights and dry-run, preflight or smoke")
+        parser.error("Larger contexts require installed llama.cpp weights and dry-run, preflight or smoke")
     if args.resolve and args.action != "review":
         parser.error("--resolve is only valid with review")
     if (args.action == "smoke") != args.run_once:

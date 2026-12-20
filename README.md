@@ -67,15 +67,25 @@ PYTHONPATH=src python3 -B -m llmbench repeat --engine llama.cpp --weights instal
 
 For a separately authorized [repeatability test](docs/protocol.md#phase-2-standalone-repeatability), append `--run-three` to that command. It requires a matching cold pass and runs one fresh worker, a repeated prompt and a changed prompt before cleanup. Each request has a 60-second timeout. The 12-minute total limit includes file verification. Inspect `responses` in order for the individual request timings and scores. The singular `response` is the last request. Launch-to-answer times refer to the first call.
 
-### Phase 3 · 8K allocation pilot
+### Phase 3 · Context allocation
 
-Preview the [8K experiment](docs/protocol.md#phase-3--8k-allocation-pilot) offline with
+The [8K pilot](docs/protocol.md#phase-3--8k-allocation-pilot) passed. Keep the same installed model and small prompt for the [larger allocations](docs/protocol.md#larger-allocations). Each K means 1,024 tokens. From the project root you can preview any single size offline, for example
 
 ```bash
-PYTHONPATH=src python3 -B -m llmbench dry-run --engine llama.cpp --weights installed --context 8192
+PYTHONPATH=src python3 -B -m llmbench dry-run --engine llama.cpp --weights installed --context 16384
 ```
 
-For an explicitly authorized one-shot run, replace `dry-run` with `smoke` and append `--run-once`. This requires matching 4K cold and repeatability passes. It verifies the slot before dispatch and records `model.kv_buffers_mib` by device. The default stays at 4,096 tokens. The pilot measures the cost of reserving a larger window with a tiny prompt. It does not measure long-input accuracy.
+Close other clients and keep the Ollama service idle. Run **one command at a time** in order. Each command checks the preceding results and runs its own preflight, including a full model hash. It loads a fresh private worker, checks the requested slot size, asks for 19 + 23 once, records `model.kv_buffers_mib` by device and verifies recovery. The default stays at 4,096 tokens. These experiments measure allocation with a tiny prompt. Long-input accuracy is a separate test.
+
+| Window | One real inference command |
+| --- | --- |
+| 16K | `PYTHONPATH=src python3 -B -m llmbench smoke --engine llama.cpp --weights installed --context 16384 --run-once` |
+| 32K | `PYTHONPATH=src python3 -B -m llmbench smoke --engine llama.cpp --weights installed --context 32768 --run-once` |
+| 64K | `PYTHONPATH=src python3 -B -m llmbench smoke --engine llama.cpp --weights installed --context 65536 --run-once` |
+| 96K | `PYTHONPATH=src python3 -B -m llmbench smoke --engine llama.cpp --weights installed --context 98304 --run-once` |
+| 128K | `PYTHONPATH=src python3 -B -m llmbench smoke --engine llama.cpp --weights installed --context 131072 --run-once` |
+
+Review the printed result after each command. Continue only on `status: passed`, `release: verified` and the expected `model.context`. Stop on any failure, warning, interruption or unclear cleanup. Press Ctrl+C once to interrupt and let the program finish cleanup. There is no automatic progression or retry. Each run has a 12-minute overall limit.
 
 ### Review
 

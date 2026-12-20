@@ -240,19 +240,38 @@ class Standalone(unittest.TestCase):
             inspect.assert_not_called()
 
     def test_allocation_preview_changes_only_context(self):
-        args = ["--engine", "llama.cpp", "--context", "8192"]
         with patch("llmbench.__main__.preflight") as inspect, redirect_stderr(io.StringIO()):
-            self.assertEqual(main(["dry-run", *args]), 0)
-            actual = json.loads(self.output.getvalue())
-            expected = profile.llama_preview()
-            expected["command"][expected["command"].index("-c") + 1] = "8192"
-            self.assertEqual(actual, dict(expected, context=8192, experiment="allocation"))
+            for size in (8192, 16384, 32768, 65536, 98304, 131072):
+                with self.subTest(size=size), redirect_stdout(io.StringIO()) as output:
+                    args = ["--engine", "llama.cpp", "--context", str(size)]
+                    self.assertEqual(main(["dry-run", *args]), 0)
+                    actual = json.loads(output.getvalue())
+                    expected = profile.llama_preview()
+                    expected["command"][expected["command"].index("-c") + 1] = str(size)
+                    self.assertEqual(actual, dict(expected, context=size, experiment="allocation"))
+            args = ["--engine", "llama.cpp", "--context", "131072"]
             for invalid in (["smoke", *args], ["repeat", *args, "--run-three"],
                             ["dry-run", "--context", "8192"], ["dry-run", *args, "--weights", "ud-iq4-xs"],
-                            ["smoke", *args, "--run-once"], ["dry-run", "--context", "16384"]):
+                            ["smoke", *args, "--run-once"], ["dry-run", "--engine", "llama.cpp",
+                                                            "--context", "262144"]):
                 with self.assertRaises(SystemExit):
                     main(invalid)
             inspect.assert_not_called()
+
+    def test_large_context_preflight_checks_advertised_limit(self):
+        service = dict(inventory()["service"], verified_listener=True)
+        model = dict(inventory()["ollama"], context_limit=65536)
+        with patch.object(desktop, "service", return_value=service), \
+             patch.object(desktop, "snapshot", return_value={}), \
+             patch.object(llama, "inventory", return_value={}) as scan, \
+             patch.object(llama.ollama, "inventory", return_value=model):
+            report = preflight("llama.cpp", context=98304)
+            self.assertIn("98304", report["inventory_blockers"][0])
+            scan.assert_not_called()
+            report = preflight("llama.cpp", context=65536)
+            self.assertEqual(report["inventory_blockers"], [])
+            self.assertEqual(scan.call_args.args[1]["context"], 65536)
+            self.assertEqual(report["llama.cpp"]["requested_context"], 65536)
 
     def test_allocation_slot_and_budget(self):
         server = llama.Server(SimpleNamespace(path=self.root), profile.llama_preview(context=8192))
@@ -276,7 +295,7 @@ class Standalone(unittest.TestCase):
         with self.assertRaises(ValueError):
             chat.llama_metrics(dict(usage, prompt_tokens=7681), timings, 8192)
 
-    def simulate(self, failure=None, repeat=False, pilot=False):
+    def simulate(self, failure=None, repeat=False, context=None):
         report = inventory()
         report["ollama"]["digest"] = profile.DIGEST
         with patch.object(profile, "MODEL_STORE", self.root):
@@ -288,8 +307,8 @@ class Standalone(unittest.TestCase):
             "weights": "installed", "gguf_sha256": plan["gguf_sha256"], "runtime_sha256": profile.RUNTIME,
             "files": {str(layer): llama.identity(layer)},
         }
-        if pilot:
-            report["llama.cpp"]["requested_context"] = 8192
+        if context:
+            report["llama.cpp"]["requested_context"] = context
         if failure == "build":
             report["llama.cpp"]["gguf_sha256"] = {}
         tick = 0
@@ -315,9 +334,9 @@ class Standalone(unittest.TestCase):
             self.assertEqual(args[args.index("-m") + 1], str(layer))
             self.assertNotIn("LLAMA_API_KEY", str(args))
             log = LOG + "out of memory" if failure == "allocation" else LOG
-            if pilot:
-                self.assertEqual(args[args.index("-c") + 1], "8192")
-                size = 4096 if failure == "slot" else 8192
+            if context:
+                self.assertEqual(args[args.index("-c") + 1], str(context))
+                size = 4096 if failure == "slot" else context
                 log += f"initializing, n_slots = 1, n_ctx_slot = {size}, kv_unified = 'false'\n"
                 log += "ROCm0 KV buffer size = 76.50 MiB\nCPU KV buffer size = 8.50 MiB\n"
             kwargs["stdout"].write(log.encode())
@@ -341,7 +360,8 @@ class Standalone(unittest.TestCase):
              patch.object(llama, "LocalConnection") as conn, \
              patch("subprocess.Popen", side_effect=launch) as popen:
             watchdog.return_value.next.side_effect = observe
-            if repeat or pilot:
+            seed_history = (repeat or context) and not evidence.runs()
+            if seed_history:
                 evidence.ROOT.mkdir(exist_ok=True)
                 previous = evidence.Record({**plan, "offline": False})
                 evidence.save(previous.path / "result.json", {
@@ -357,8 +377,9 @@ class Standalone(unittest.TestCase):
                 conn.return_value.getresponse.return_value = stream()
                 args = ["smoke", "--engine", "llama.cpp", "--run-once"]
             with patch.object(profile, "MODEL_STORE", self.root):
-                if pilot:
-                    args.extend(["--context", "8192"])
+                if context:
+                    args.extend(["--context", str(context)])
+                if context and seed_history:
                     previous_plan = dict(profile.repeat_preview(), offline=False, prior_smoke=previous.path.name)
                     prior = evidence.Record(previous_plan)
                     evidence.save(prior.path / "result.json", {
@@ -381,16 +402,42 @@ class Standalone(unittest.TestCase):
         return json.loads((path / "result.json").read_text())
 
     def test_allocation_one_request_and_release(self):
-        result = self.simulate(pilot=True)
+        result = self.simulate(context=8192)
         self.assertEqual(result["release"], "verified")
         self.assertEqual(result["model"]["context"], 8192)
         self.assertEqual(result["model"]["kv_buffers_mib"], {"ROCm0": [76.5], "CPU": [8.5]})
         self.assertEqual(result["prior_repeat"], evidence.runs()[-2].name)
 
     def test_allocation_wrong_log_stops_before_chat(self):
-        result = self.simulate("slot", pilot=True)
+        result = self.simulate("slot", context=8192)
         self.assertIn("Worker log", result["reason"])
         self.assertEqual(result["release"], "unverified")
+
+    def test_manual_allocation_sequence_one_call_at_a_time(self):
+        result = self.simulate(context=8192)
+        for size in (16384, 32768, 65536, 98304, 131072):
+            with self.subTest(size=size):
+                previous = result["run_id"]
+                result = self.simulate(context=size)
+                self.assertEqual(result["prior_allocation"], previous)
+                self.assertEqual(result["requested_context"], size)
+                self.assertEqual(result["model"]["context"], size)
+                self.assertEqual(result["release"], "verified")
+
+    def test_no_skip_or_scaling_after_failure_or_mismatched_evidence(self):
+        result = self.simulate(context=8192)
+        args = ["smoke", "--engine", "llama.cpp", "--run-once", "--context"]
+        with patch.object(profile, "MODEL_STORE", self.root), redirect_stderr(io.StringIO()), \
+             patch("llmbench.__main__.preflight") as inspect:
+            with self.assertRaises(SystemExit):
+                main([*args, "32768"])
+            path = evidence.runs()[-1]
+            for changes in ({"status": "failed", "release": "reviewed-idle"},
+                            {"model": {"context": 4096}}, {"response": {"correct": False}}):
+                evidence.save(path / "result.json", {**result, **changes})
+                with self.assertRaises(SystemExit):
+                    main([*args, "16384"])
+            inspect.assert_not_called()
 
     def test_repeat_stops_before_next_call_on_error(self):
         for fault in ("wrong", "partial", "between"):

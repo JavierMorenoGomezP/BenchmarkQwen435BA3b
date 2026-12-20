@@ -42,10 +42,14 @@ def runs():
 
 
 def passing_smoke(plan):
-    """Find a matching cold or repeatability pass under the evidence lock."""
+    """Find matching evidence for the next manual test under the run lock."""
     repeat = plan.get("experiment") == "repeatability"
+    allocation = plan.get("experiment") == "allocation"
+    expected = {**plan, "offline": False}
     for path in reversed(runs()):
         result = json.loads((path / "result.json").read_text())
+        if allocation and result.get("requested_context") != plan["context"]:
+            continue
         if (result.get("status") == "passed" and result.get("release") == "verified"
                 and result.get("load_observed") and (result.get("response") or {}).get("correct")):
             manifest = json.loads((path / "manifest.json").read_text())
@@ -54,10 +58,16 @@ def passing_smoke(plan):
                 if (len(answers) != 3 or not all(a.get("correct") for a in answers)
                         or [a.get("case") for a in answers] != [c["case"] for c in plan["cases"]]):
                     continue
-            if manifest["plan"] == {**plan, "offline": False}:
+            if manifest["plan"] == expected and (
+                    not allocation or (result.get("model") or {}).get("context") == plan["context"]):
                 return path.name
+        if allocation:
+            # A later failed attempt at this size supersedes an older pass.
+            raise RuntimeError(f"Review {path.name}. No verified matching {plan['context']}-token pass")
     if repeat:
-        raise RuntimeError("No matching verified 4K repeatability pass for allocation pilot")
+        raise RuntimeError("No matching verified 4K repeatability pass for allocation test")
+    if allocation:
+        raise RuntimeError(f"Missing verified {plan['context']}-token allocation. Stop before scaling")
     raise RuntimeError("No matching verified cold smoke pass for repeatability")
 
 

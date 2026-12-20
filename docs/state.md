@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-19 · Phase 3 passed the 8K allocation pilot.** Standalone llama.cpp with the installed Q4_K_M weights has completed 5/5 short requests with verified recovery after all three worker launches. The original Ollama configuration remains at 0/3. The largest verified allocation is 8,192 tokens. No daily default or usable long-input limit is established.
+**2026-12-20 · Phase 3 larger allocations prepared.** Standalone llama.cpp with the installed Q4_K_M weights has completed 5/5 short requests with verified recovery after all three worker launches. The original Ollama configuration remains at 0/3. The largest verified allocation is 8,192 tokens. No daily default or usable long-input limit is established.
 
 ## Phase 3 · Allocation
 
@@ -21,7 +21,7 @@ The repeatability column includes two warm calls in its resource extrema. Logged
 
 The 8K run took 77.29 s through the final sample, including 69.33 s of prelaunch checks and file verification. First visible answer took 610 ms after dispatch. Prompt processing was 64.21 tok/s. Decode measured 29.64 tok/s over only two intervals. Nine samples showed no swap activity or growth, zero PSI full avg10, CPU peak 52.75 °C, GPU edge/junction/memory peaks 37/48/54 °C and GPU power peak 79 W. No warnings or detected faults. Worker exit code zero. Memory recovered within tolerances.
 
-**Next decision.** Test one 16,384-token allocation with the same small cold prompt and fixed controls in a separate experiment. No automatic progression. Filling a window and validating retrieval require independent tests. All 53 offline tests passed for this pilot.
+**Next decision.** Run the [16K command](../README.md#phase-3--context-allocation) first. The CLI accepts separate 16K, 32K, 64K, 96K and 128K tests with the original tiny prompt. All five are unmeasured. The 56 offline tests passed, including simulated progression and blocked skips. All five offline previews changed only the worker's context argument. The saved 8K pass satisfies the 16K prerequisite. No hardware runs were performed during preparation. Stop after any failure. Filling a window and validating retrieval require independent tests.
 
 ## Phase 1 and 2 standalone results
 

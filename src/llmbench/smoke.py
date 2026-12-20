@@ -7,7 +7,7 @@ import time
 
 from . import desktop, evidence, llama, monitor
 from .chat import Chat
-from .profile import (CONTEXT, DIGEST, OUTPUT, PILOT_CONTEXT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
+from .profile import (ALLOCATION_CONTEXTS, CONTEXT, DIGEST, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
                       llama_preview, repeat_preview, smoke_preview)
 
 
@@ -306,22 +306,35 @@ def check_answer(response):
         raise RuntimeError("Incorrect or empty visible answer")
 
 
+def allocation_plan(context, prior_repeat):
+    """Check prior records only. Never dispatch earlier sizes to fill a gap."""
+    previous = None
+    for size in ALLOCATION_CONTEXTS:
+        plan = llama_preview("installed", context=size)
+        plan["prior_repeat"] = prior_repeat
+        if previous is not None:
+            plan["prior_allocation"] = previous
+        if size == context:
+            return plan
+        previous = evidence.passing_smoke(plan)
+    raise ValueError("Unsupported allocation size")
+
+
 def run(preflight, engine="ollama", weights="installed", *, repeat=False, context=CONTEXT):
-    if context != CONTEXT and (context != PILOT_CONTEXT or repeat or engine != "llama.cpp"
+    if context != CONTEXT and (context not in ALLOCATION_CONTEXTS or repeat or engine != "llama.cpp"
                                or weights != "installed"):
-        raise RuntimeError("Unsupported allocation pilot")
+        raise RuntimeError("Unsupported allocation test")
     if repeat and (engine != "llama.cpp" or weights != "installed"):
         raise RuntimeError("Repeatability requires the installed standalone profile")
     plan = llama_preview(weights) if engine == "llama.cpp" else smoke_preview()
     with evidence.locked():
-        if repeat or context == PILOT_CONTEXT:
+        if repeat or context in ALLOCATION_CONTEXTS:
             prior = evidence.passing_smoke(plan)
             plan = repeat_preview()
             plan["prior_smoke"] = prior
-            if context == PILOT_CONTEXT:
+            if context in ALLOCATION_CONTEXTS:
                 prior = evidence.passing_smoke(plan)
-                plan = llama_preview(weights, context=context)
-                plan["prior_repeat"] = prior
+                plan = allocation_plan(context, prior)
         plan["offline"] = False
         record = evidence.Record(plan)
         result = {"run_id": record.path.name, "engine": engine, "status": "failed", "load_observed": False,
@@ -332,8 +345,10 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
             result["weights"] = weights
         if repeat:
             result.update(experiment="repeatability", prior_smoke=prior)
-        if context == PILOT_CONTEXT:
+        if context in ALLOCATION_CONTEXTS:
             result.update(experiment="allocation", prior_repeat=prior, requested_context=context)
+            if "prior_allocation" in plan:
+                result["prior_allocation"] = plan["prior_allocation"]
         started = time.monotonic()
         try:
             report = preflight()
@@ -341,7 +356,7 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
             if engine == "llama.cpp" and "llama.cpp" not in report:
                 raise RuntimeError("Missing standalone preflight")
             validate(report)
-            if context == PILOT_CONTEXT and report["llama.cpp"].get("requested_context") != context:
+            if context in ALLOCATION_CONTEXTS and report["llama.cpp"].get("requested_context") != context:
                 raise RuntimeError("Wrong allocation preflight")
             watcher = Watchdog(initial_caps(report["desktop"]))
             supervise(plan, record, result, watcher, report)

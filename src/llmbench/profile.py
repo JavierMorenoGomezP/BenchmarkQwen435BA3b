@@ -7,7 +7,8 @@ DIGEST_PREFIX = "2590105c1e3f"
 # First resolved on this desktop in Phase 0. See docs/state.md for provenance.
 DIGEST = "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd"
 CONTEXT = 4096
-PILOT_CONTEXT = 8192
+# Ordered allocation experiments. Each step is a separate manual run.
+ALLOCATION_CONTEXTS = (8192, 16384, 32768, 65536, 98304, 131072)
 OUTPUT = 512
 REQUEST_SECONDS = 300
 RELEASE_SECONDS = 45
@@ -54,7 +55,7 @@ def smoke_preview():
 
 
 def llama_preview(weights="installed", *, context=CONTEXT):
-    if context != CONTEXT and (context != PILOT_CONTEXT or weights != "installed"):
+    if context != CONTEXT and (context not in ALLOCATION_CONTEXTS or weights != "installed"):
         raise ValueError("Unsupported standalone context or build")
     if weights == "installed":
         files = {str(MODEL_STORE / "blobs" / f"sha256-{MODEL_LAYER}"): MODEL_LAYER}
@@ -82,7 +83,7 @@ def llama_preview(weights="installed", *, context=CONTEXT):
         ],
     )
     # Keep the 4K manifests identical for the repeatability evidence check.
-    if context == PILOT_CONTEXT:
+    if context in ALLOCATION_CONTEXTS:
         plan.update(experiment="allocation", context=context)
     plan["body"] = {
         "model": alias, "stream": True, "stream_options": {"include_usage": True},
