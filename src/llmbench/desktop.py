@@ -245,8 +245,13 @@ def worker_readings(pid):
     status = read(PROC / str(pid) / "status") or ""
     fields = re.findall(r"^(VmRSS|RssAnon|RssFile|VmSwap):\s+(\d+) kB$", status, re.M)
     values = {k: int(v) * 1024 for k, v in fields}
+    # /proc/<pid>/stat fields 14 and 15 cover all threads. The name can contain spaces and ')'.
+    fields = (read(PROC / str(pid) / "stat") or "").rpartition(") ")[2].split()
+    cpu_s = None
+    if len(fields) >= 13 and fields[11].isdigit() and fields[12].isdigit():
+        cpu_s = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
     gpu = SYS / "bus/pci/devices/0000:03:00.0"
-    return {"rss_bytes": values.get("VmRSS"), "anonymous_bytes": values.get("RssAnon"),
+    return {"cpu_s": cpu_s, "rss_bytes": values.get("VmRSS"), "anonymous_bytes": values.get("RssAnon"),
             "file_backed_bytes": values.get("RssFile"), "swap_bytes": values.get("VmSwap"),
             "storage_read_bytes": storage_reads(pid), "gpu_busy_pct": number(gpu / "gpu_busy_percent"),
             "vram_used_bytes": number(gpu / "mem_info_vram_used")}

@@ -1,4 +1,4 @@
-"""One private llama.cpp worker using the local Ollama distribution's HIP libraries."""
+"""One private llama.cpp worker using pinned local Ollama libraries."""
 
 import hashlib
 import http.client
@@ -13,7 +13,7 @@ import subprocess
 import time
 
 from . import monitor, ollama
-from .profile import CONTEXT, RUNTIME, SERVER
+from .profile import CONTEXT, RUNTIME, SERVER, VULKAN_FILES
 
 LIB = Path(SERVER).parent
 HIP = LIB / "rocm_v7_2"
@@ -22,6 +22,39 @@ ENV = {
     "LD_LIBRARY_PATH": f"{LIB}:{HIP}",
     "GGML_BACKEND_PATH": str(HIP / "libggml-hip.so"),
 }
+VULKAN_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "LD_LIBRARY_PATH": f"{LIB}:{LIB / 'vulkan'}",
+    "GGML_BACKEND_PATH": str(LIB / "vulkan/libggml-vulkan.so"),
+    "VK_DRIVER_FILES": "/usr/share/vulkan/icd.d/radeon_icd.json",
+    "DRI_PRIME": "pci-0000_03_00_0!",
+    "MESA_SHADER_CACHE_DISABLE": "true",
+}
+
+
+def environment(device):
+    return {"ROCm0": ENV, "Vulkan0": VULKAN_ENV}[device]
+
+
+def runtime_hashes(plan):
+    if plan.get("backend_test"):
+        return {**RUNTIME, **{Path(p).name: digest for p, digest in VULKAN_FILES.items()}}
+    return RUNTIME
+
+
+def discover(device):
+    output = {}
+    for option in ("--version", "--list-devices"):
+        proc = subprocess.run(["/usr/bin/setpriv", "--pdeathsig", "KILL", SERVER,
+                               "--offline", option], env=environment(device), check=True, timeout=15,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output[option[2:]] = proc.stdout.strip()
+    listing = output["list-devices"]
+    if not re.search(rf"^\s*{device}:\s+AMD Radeon RX 7900 XTX\b", listing, re.M):
+        raise ValueError(f"Cannot verify RX 7900 XTX as {device}")
+    if device == "Vulkan0" and re.findall(r"^\s*((?:Vulkan|ROCm|CUDA)\d+):", listing, re.M) != [device]:
+        raise ValueError("Vulkan discovery did not isolate the dedicated GPU")
+    return output
 
 
 def identity(path):
@@ -44,25 +77,43 @@ def fingerprint(path, info):
     return digest
 
 
-def inventory(blockers, plan):
+def inventory(blockers, plan, *, verified=None):
     info = {"weights": plan["weights"], "runtime_sha256": {}, "gguf_sha256": {}, "files": {}}
+    if verified is not None:
+        # Only the first full scan held in memory under the same exclusive run lock.
+        try:
+            verify_files(verified, plan)
+        except (OSError, ValueError, RuntimeError) as error:
+            blockers.append(f"Comparison file identity changed: {error}")
+            return info
     try:
-        for path in (Path(SERVER), LIB / "libllama-server-impl.so", HIP / "libggml-hip.so"):
+        paths = [Path(SERVER), LIB / "libllama-server-impl.so", HIP / "libggml-hip.so"]
+        if plan.get("backend_test"):
+            paths.extend(map(Path, VULKAN_FILES))
+            if Path("/usr/lib/x86_64-linux-gnu/libvulkan.so.1").resolve().as_posix() not in VULKAN_FILES:
+                raise ValueError("Vulkan loader changed")
+        for path in paths:
             info["runtime_sha256"][path.name] = fingerprint(path, info)
-        if info["runtime_sha256"] != RUNTIME:
-            raise ValueError("Installed llama.cpp or ROCm build changed. Review before running")
-        for option in ("--version", "--list-devices"):
-            proc = subprocess.run(["/usr/bin/setpriv", "--pdeathsig", "KILL", SERVER,
-                                   "--offline", option], env=ENV, check=True, timeout=15,
-                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            info[option[2:]] = proc.stdout.strip()
-        if not re.search(r"^\s*ROCm0:\s+AMD Radeon RX 7900 XTX\b", info["list-devices"], re.M):
-            blockers.append("Cannot verify RX 7900 XTX as ROCm0")
+        if info["runtime_sha256"] != runtime_hashes(plan):
+            raise ValueError("Installed llama.cpp or GPU runtime changed. Review before running")
+        if plan.get("backend_test"):
+            info["devices"] = {name: discover(name) for name in ("ROCm0", "Vulkan0")}
+            info["requested_device"] = plan["device"]
+            info.update(info["devices"][plan["device"]])
+        else:
+            info.update(discover("ROCm0"))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         blockers.append(f"llama.cpp discovery failed: {error}")
+        if plan.get("backend_test"):
+            return info
     for name, expected in plan["gguf_sha256"].items():
         try:
-            actual = fingerprint(Path(name), info)
+            if verified is None:
+                actual = fingerprint(Path(name), info)
+            else:
+                info["files"][name] = verified["files"][name]
+                actual = verified["gguf_sha256"][name]
+                info["gguf_check"] = "same-batch SHA-256 with unchanged file identity"
             info["gguf_sha256"][name] = actual
             if actual != expected:
                 blockers.append(f"SHA-256 mismatch for {name}")
@@ -73,7 +124,7 @@ def inventory(blockers, plan):
 
 def verify_files(info, plan):
     if (info.get("weights") != plan["weights"] or info.get("gguf_sha256") != plan["gguf_sha256"]
-            or info.get("runtime_sha256") != RUNTIME
+            or info.get("runtime_sha256") != runtime_hashes(plan)
             or not plan["gguf_sha256"].keys() <= info.get("files", {}).keys()):
         raise RuntimeError("Standalone build unverified")
     for path, before in info["files"].items():
@@ -115,13 +166,16 @@ class Server:
         self.checked_bytes = 0
 
     def start(self):
+        device = self.plan.get("device", "ROCm0")
         args = [arg.replace("{run_dir}", str(self.record.path)) for arg in self.plan["command"]]
+        if args[args.index("--device") + 1] != device:
+            raise RuntimeError("Unexpected worker device")
         self.record.event("load_started", command=args)
         self.start_time = time.monotonic()
         with self.log.open("xb") as log:
             self.process = subprocess.Popen(
                 ["/usr/bin/setpriv", "--pdeathsig", "KILL", *args],
-                env={**ENV, "LLAMA_API_KEY": self.key}, stdin=subprocess.DEVNULL,
+                env={**environment(device), "LLAMA_API_KEY": self.key}, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
         self.record.event("worker_started", pid=self.process.pid)
@@ -203,29 +257,49 @@ class Server:
 
     def placement(self):
         logs = self.log.read_text(errors="replace")
+        selected = self.plan.get("device", "ROCm0")
         layers = re.search(r"offloaded (\d+)/(\d+) layers to GPU", logs)
-        gpu = re.search(r"ROCm0 model buffer size\s*=\s*([\d.]+) MiB", logs)
+        gpu = re.search(rf"\b{selected} model buffer size\s*=\s*([\d.]+) MiB", logs)
         mapped = re.findall(r"CPU_Mapped model buffer size\s*=\s*([\d.]+) MiB", logs)
         if not layers or not int(layers[1]) or not gpu or not mapped:
-            raise RuntimeError("Cannot verify ROCm and CPU mapping from server.log")
+            raise RuntimeError(f"Cannot verify {selected} and CPU mapping from server.log")
         if int(layers[1]) != min(self.plan["gpu_layers"], int(layers[2])):
             raise RuntimeError("Unexpected GPU layer count. Inspect server.log")
         if not re.search(r"per_layer_token_embd.*lazy read enabled", logs):
             raise RuntimeError("Lazy embedding reads unverified")
+        if "fixed_records" in self.plan:
+            if not re.search(r"chat template, thinking = 0\b", logs):
+                raise RuntimeError("Thinking-off template unverified")
+            if (not re.search(r"per_layer_token_embd\.weight \(size = 13428 MiB\) lazy read enabled", logs)
+                    or "13428.04" not in mapped or int(layers[2]) != 42):
+                raise RuntimeError("Embedding table or layer split differs from the 16K worker")
         if monitor.FAULT.search(logs):
             raise RuntimeError("Server reported a load fault. Inspect server.log")
         context = self.plan.get("context", CONTEXT)
         kv = {}
-        for device, size in re.findall(r"(CPU|ROCm0) KV buffer size\s*=\s*([\d.]+) MiB", logs):
+        for device, size in re.findall(r"\b(CPU|ROCm\d+|Vulkan\d+) KV buffer size\s*=\s*([\d.]+) MiB", logs):
             kv.setdefault(device, []).append(float(size))
         if self.plan.get("experiment") in ("allocation", "workload"):
             logged = re.search(r"n_slots = 1, n_ctx_slot = (\d+)", logs)
             if not logged or int(logged[1]) != context:
                 raise RuntimeError("Worker log does not confirm the requested context")
-        return {"context": context, "kv_buffers_mib": kv,
-                "gpu_layers": int(layers[1]), "total_layers": int(layers[2]),
-                "rocm_model_mib": float(gpu[1]), "cpu_mapped_mib": list(map(float, mapped)),
-                "lazy_embeddings": True}
+        result = {"context": context, "kv_buffers_mib": kv,
+                  "gpu_layers": int(layers[1]), "total_layers": int(layers[2]),
+                  "cpu_mapped_mib": list(map(float, mapped)), "lazy_embeddings": True}
+        if self.plan.get("backend_test"):
+            devices = re.findall(r"using device (\S+) \(([^\n]+)", logs)
+            buffers = re.findall(r"\b((?:ROCm|Vulkan|CUDA)\d+) model buffer size", logs)
+            if (len(devices) != 1 or devices[0][0] != selected
+                    or not re.match(r"AMD Radeon RX 7900 XTX\b", devices[0][1])
+                    or any(pci != "0000:03:00.0" for pci in re.findall(r"\b\w{4}:\w\w:\w\w\.\d", devices[0][1]))
+                    or buffers != [selected] or set(kv) != {"CPU", selected}
+                    or not re.search(r"flash_attn\s*=\s*enabled", logs)
+                    or re.findall(r"\b[KV] \((\w+)\):", logs) != ["q8_0"] * 4):
+                raise RuntimeError(f"Unverified {selected} placement, Flash Attention or q8_0 KV")
+            result.update(device=selected, gpu_model_mib=float(gpu[1]))
+        else:
+            result["rocm_model_mib"] = float(gpu[1])
+        return result
 
     def stop(self):
         if self.process is None:

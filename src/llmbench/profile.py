@@ -30,6 +30,13 @@ RUNTIME = {
     "libllama-server-impl.so": "b0e02d3f74062eefb698c9324b05bb87f0583e148370376a31b761ca9f89599f",
     "libggml-hip.so": "5a037e46f85c0b9c070943e8a6ff13bfb938582ab70402702d73c6a9c5b0452f",
 }
+VULKAN_FILES = {
+    "/usr/local/lib/ollama/vulkan/libggml-vulkan.so": "77bbc1955934173738c83fd7c2e441a86b534a031c9481afb5cb7f14a06ee3ce",
+    "/usr/share/vulkan/icd.d/radeon_icd.json": "bca32a660ca32a42b598d53cdc63b3e3e917ea40c0b3b1e00fdbd3115280b51d",
+    "/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so": "03ba104611f1eef6f6de94e49fac00dc90711d40f937e7272e78f1328ee53e47",
+    "/usr/lib/x86_64-linux-gnu/libvulkan.so.1.4.341": "def4af45e9e5784cf65eaaaa289530a5c73546b01015da4c0920ef0a144fe189",
+}
+BACKEND_ORDER = ("ROCm0", "Vulkan0", "Vulkan0", "ROCm0", "ROCm0", "Vulkan0")
 
 
 def smoke_preview():
@@ -128,4 +135,47 @@ def workload_preview(context):
                 task="Extract 12 incident records from across a synthetic log into an ordered JSON array",
                 prerequisite="Verified 16K allocation and all preceding workload sizes",
                 scoring="All 12 records and fields exact, in order, normal stop and verified recovery")
+    return plan
+
+
+COMPARISON_WINDOWS = (131072, 98304, 65536, 32768, 16384)
+COMPARISON_SECONDS = 1200
+
+
+def fixed_input(context):
+    """Same prompt, response budget and runtime as the 16K pilot at each size."""
+    plan = workload_preview(context)
+    plan.update(fixed_records=368, target_prompt_tokens=12292, tolerance_tokens=0, max_sizing_rounds=1,
+                expected_prompt_sha256="bf15da33e479f1296d6d56f3c8e9682650f03e2346da5c6d577a3af0a9ca91e4",
+                prerequisite="Verified workload series through 128K and exact 16K input")
+    return plan
+
+
+PLACEMENT_CONTEXT = 32768
+PLACEMENT_CANDIDATES = (36, 37)
+# Window, number of synthetic incidents, independent seeds for the three pairs.
+CONFIRMATION_CASES = ((32768, 743, (84101, 84102, 84103)),
+                      (131072, 2988, (84201, 84202, 84203)))
+
+
+def placement_order(candidate):
+    if candidate not in PLACEMENT_CANDIDATES:
+        raise ValueError("Unsupported placement candidate")
+    return (35, candidate, candidate, 35, 35, candidate)
+
+
+def set_placement(plan, layers, candidate):
+    if layers not in placement_order(candidate):
+        raise ValueError("Layer count outside the selected placement pair")
+    plan["command"][plan["command"].index("-ngl") + 1] = str(layers)
+    plan.update(gpu_layers=layers, placement_test=True)
+
+
+def placement_plan(layers, *, candidate=36):
+    """Keep the original 32K control unchanged except for GPU placement."""
+    plan = fixed_input(PLACEMENT_CONTEXT)
+    set_placement(plan, layers, candidate)
+    plan["prerequisite"] = "Verified fixed-input 32K control with 35 GPU layers"
+    if candidate == 37:
+        plan.update(candidate=candidate, prerequisite="Verified 32K control and completed 35/36 placement batch")
     return plan

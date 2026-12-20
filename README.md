@@ -119,6 +119,62 @@ Each manual launch reads the model and runtime files once to verify their SHA-25
 
 The run saves its result before printing the summary. **Review is optional.** Use `PYTHONPATH=src python3 -B -m llmbench review` to redisplay the latest summary or append `--json` for the full saved result. The existing run directory under `.local/smoke/` also includes `workload.json` after sizing, with the exact request, answer key, target positions, sizing counts and prompt hash. Treat the response as untrusted data. Keep these files private.
 
+### Phase 3 · Same input across five windows
+
+After the five long-input passes, measure the cost of reserving a larger window for the **same 12,292-token request**. Preview offline with `PYTHONPATH=src python3 -B -m llmbench compare`. Close other GPU clients and leave Ollama idle before authorizing the batch.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench compare --run-five
+```
+
+This authorizes up to five chats in sequence at 128K, 96K, 64K, 32K and 16K. Each uses a fresh worker, installed Q4_K_M weights, 35 GPU layers, q8_0 KV and thinking off. The first worker's checks include a full model hash. Later checks verify the same files within this invocation. Allow roughly 4–6 minutes with a 20-minute overall limit. To authorize only the 128K control, use `--run-once` in place of `--run-five`.
+
+The [comparison](docs/protocol.md#fixed-input-comparison) stops at the first failure or uncertain release. Press Ctrl+C once and wait for cleanup to interrupt it. After a fault or reboot, preserve the files for review before any further test. The console prints the path to `.local/smoke/compare-<id>.json`, which links the individual run directories. No separate review command is required.
+
+### Phase 3 · Step A · GPU placement
+
+#### Final comparison for this desktop (completed through request 9)
+
+The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact and use [Step B](#step-b--rocm-and-vulkan-at-32k) for the next run. The original command below is retained for reproducibility.
+
+The 37-layer candidate passed the short comparison. Preview the final placement batch offline with `PYTHONPATH=src python3 -B -m llmbench confirm`. Close unnecessary programs, leave Ollama idle, then run this once from a terminal.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench confirm --run-twelve
+```
+
+Allow about 14–17 minutes, with a 20-minute overall limit. This [final placement check](docs/protocol.md#final-placement-confirmation) compares 35 and 37 GPU layers on three new inputs each at 32K and 128K. A fresh worker handles each request. The script prints the per-window results and saves them in `.local/smoke/confirm-<id>.json` alongside the individual run directories. No further placement sweep is planned.
+
+The first resource warning, failed check, incorrect answer or uncertain release ends the batch. At 128K the 35-layer control must leave more than 4 GiB free before continuing. Press Ctrl+C once to interrupt and wait for cleanup. Preserve the files after a stop or reboot. There is no automatic retry or resume.
+
+#### Earlier comparisons
+
+The [placement comparison](docs/protocol.md#gpu-placement-comparison) requires the saved 32K fixed-input control. The original `placement --run-six` batch compared 35 and 36 layers. The second batch checked that evidence and compared 35 and 37. Both completed on this desktop. The second command is recorded here for reproducibility.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench placement --candidate 37 --run-six
+```
+
+Allow about four minutes, with a 20-minute overall limit. One fresh ROCm worker at a time answers the same 12,292-token request at 32K. The three pairs use 35/37, 37/35 and 35/37 GPU layers. Only the first preflight hashes the full GGUF. The script checks the files, placement, watchdog, exact answers and release for every worker. A single resource warning, failure or uncertain release ends the batch. To interrupt, press Ctrl+C once and wait for cleanup.
+
+The terminal shows the median and range of request times, paired wins and a provisional recommendation. The summary in `.local/smoke/placement-<id>.json` links the six individual run directories as they complete. Keep partial evidence for review after a stop or reboot. There is no automatic retry, resume, backend switch or change to the default.
+
+### Step B · ROCm and Vulkan at 32K
+
+The [backend experiment](docs/protocol.md#step-b--backend-comparison) uses the three completed 32K inputs, 37 GPU layers, q8_0 KV, thinking and MTP off. Preview offline with `PYTHONPATH=src python3 -B -m llmbench backend`. Close unnecessary applications and leave Ollama idle. From a terminal run
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench backend --run-six
+```
+
+Allow roughly 4–7 minutes based on ROCm timings, with a 20-minute overall limit. Vulkan startup and performance are unmeasured. The script checks the pinned libraries and both device listings before the first load. It refuses to substitute another GPU or backend. The first resource warning, verification error, wrong answer or uncertain release stops the batch. Press Ctrl+C once to interrupt and wait for cleanup.
+
+The script prints the comparison and saves `.local/smoke/backend-<id>.json` with links to the individual runs. Keep partial evidence after a stop. No service settings change and no automatic retries.
+
 ### Review
 
 ```bash

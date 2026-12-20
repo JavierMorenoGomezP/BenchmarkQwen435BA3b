@@ -12,6 +12,7 @@ from . import desktop, ollama
 from .profile import CONTEXT, DIGEST, MODEL
 
 FAULT = re.compile(
+    r"VK_ERROR_|vk::(?:DeviceLost|OutOfDeviceMemory)Error|Vulkan.*device lost|"
     r"oom[-._ ]kill|out of memory|killed process|hardware error\]|machine check exception|"
     r"kernel panic|(?:soft|hard) lockup|critical temperature reached|thermal shutdown|"
     r"PCIe Bus Error|AER:.*(?:uncorrected|fatal)|device lost from bus|VM_L2_PROTECTION_FAULT|"

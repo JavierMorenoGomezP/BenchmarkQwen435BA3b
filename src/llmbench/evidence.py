@@ -67,6 +67,9 @@ def passing_smoke(plan, *, scaling=False):
         if scaling and latest and (result.get("status") != "passed" or result.get("release") != "verified"):
             raise RuntimeError(f"Review {path.name}. Latest attempt at {plan['context']} tokens failed")
         latest = False
+        # Fixed-input controls never substitute for a 75%-occupancy prerequisite.
+        if result.get("comparison_id"):
+            continue
         if (result.get("experiment") == "workload") != workload:
             continue
         if (result.get("status") == "passed" and result.get("release") == "verified"

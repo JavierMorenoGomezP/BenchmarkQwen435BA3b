@@ -25,13 +25,15 @@ load_tensors:        ROCm0 model buffer size = 18000.10 MiB
 """
 
 
-def stream(model="qwen4-35b-a3b-q4-k-m", delta=None, end=True, prompt=25, generated=2):
+def stream(model="qwen4-35b-a3b-q4-k-m", delta=None, end=True, prompt=25, generated=2, cache=None):
     rows = [
         {"choices": [{"delta": delta or {"content": "42"}, "finish_reason": None}]},
         {"choices": [{"delta": {}, "finish_reason": "stop"}]},
         {"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": generated},
          "timings": {"prompt_n": prompt, "predicted_n": generated, "prompt_ms": 100, "predicted_ms": 50}},
     ]
+    if cache is not None:
+        rows[-1]["timings"]["cache_n"] = cache
     data = "".join("data: " + json.dumps(dict(row, model=model)) + "\n\n" for row in rows)
     response = io.BytesIO((data + ("data: [DONE]\n\n" if end else "")).encode())
     response.status = 200
@@ -112,9 +114,18 @@ class Standalone(unittest.TestCase):
             self.assertEqual(errors, [])
             llama.verify_files(info, plan)
             self.assertEqual(llama.identity(layer), before)
+            with patch.object(llama, "fingerprint", wraps=llama.fingerprint) as scan:
+                again = llama.inventory(errors, plan, verified=info)
+            self.assertEqual(errors, [])
+            self.assertEqual(scan.call_count, 3)
+            self.assertNotIn(layer, [call.args[0] for call in scan.call_args_list])
+            llama.verify_files(again, plan)
             with self.assertRaises(RuntimeError):
                 llama.verify_files(info, profile.llama_preview("ud-iq4-xs"))
             layer.write_bytes(b"wrong")
+            changed = []
+            llama.inventory(changed, plan, verified=info)
+            self.assertIn("identity changed", changed[0])
             llama.inventory(errors, plan)
             self.assertIn("SHA-256 mismatch", errors[0])
 

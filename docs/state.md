@@ -1,6 +1,17 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-20 · Phase 3 · All five long-input windows passed one retrieval case each through 128K.** Standalone llama.cpp with installed Q4_K_M weights answered 7/7 short requests correctly across five worker launches. Four launches passed all checks through 16K. One earlier 16K launch timed out during recovery and three attempts stopped before launch. The original Ollama configuration remains at 0/3. No daily default or usable long-input limit is established.
+**2026-12-20 · Step A closed for 32K.** All three 32K pairs favored 37 GPU layers with a 10.04% reduction in median request time. The 128K block stopped on one incorrect record. No common placement or reliable long-input limit was established. Use 37 only for the next 32K ROCm/Vulkan comparison. No further Step A run is needed for that decision.
+
+## Progress and next decision
+
+| Step | Evidence and decision |
+| --- | --- |
+| 0 · Inventory | Pinned the installed Q4_K_M build, hardware, runtime and monitoring rules. |
+| 1 · Viability | Original Ollama automatic placement stopped on resources in 3/3 attempts. Standalone llama.cpp with the same GGUF, 35 GPU layers and different runtime settings passed at 4K. The standalone results do not validate the Ollama service. |
+| 2 · Repeatability | A cold request and two warm requests passed at 4K. Warm calls reused part of the prompt. |
+| 3 · Capacity | Short prompts passed at 8K and 16K. Across the standalone short tests 7/7 answers were correct, with 4/5 successful releases. Keep the three prelaunch blocks and earlier 16K recovery timeout in the record. Then 5/5 increasing-input and 5/5 fixed-input requests passed with verified release. These share the same 12 targets. |
+| 3 · Placement | Two six-request screens passed. The [confirmation](#placement-test-and-remaining-plan) verified 37 at 32K. One retrieval error ended the 128K series early. |
+| Next · Backend | Compare ROCm and Vulkan at 32K in one bounded batch. Keep 128K outside this experiment. |
 
 ## Local evidence
 
@@ -27,7 +38,95 @@ The [five owner runs](evidence.csv) share the same source hashes, pinned install
 - **Latency.** Request time excludes preflight and loading. Readiness took about 2.95 s throughout. The 128K prompt took 82.84 s to process and output took 11.50 s. The largest verified input was 98,294 tokens in a 131,072-token slot. Both allocation and occupancy increased together. The results cannot predict the cost of reserving 128K for short requests.
 - **Resources.** GPU KV buffers increased from 191.25 to 1,530 MiB. Worker RSS during chat peaked between 4.98 and 5.23 GiB. Storage reads were 29.84–30.59 GiB during preflight versus 46.6–61.1 MiB per chat. All workers exited with code zero and verified recovery in 3.11–3.81 s. No swap activity, resource warnings or live faults. Peak PSI full avg10 0.14%, CPU 63.875 °C, GPU edge/junction/memory 57/83/70 °C.
 - **Power observation.** The configured 272 W cap remained unchanged across 296 watchdog samples. The [AMDGPU power reading and selected cap](https://docs.kernel.org/gpu/amdgpu/thermal.html) are different fields. There were 57 readings above 272 W, all during prompt processing. The 128K run had 30 such samples out of 82 recorded before first text during the request, peaking at 329 W with a sample mean of 257 W. Cause unresolved. Keep the cap and protections in place and review power by phase on the next run.
-- **Proposed next test, not yet implemented.** Use the exact 12,292-token 16K fixture in a fresh 128K slot. Keep all other settings unchanged and compare against both existing endpoints. Check the same prompt hash, actual counts, zero reuse, exact retrieval and recovery. Measure time to first text, decode rate, VRAM and power. One manual request with existing deadlines and stops, no retries. This isolates window allocation from input length for the first comparison. Repeat on fresh cases before choosing an application default.
+
+### Fixed-input comparison results
+
+Owner batch `compare-bd8ecdd6c9d24c6f88ca0309c79cc2a4` ran in descending order in 203.88 s from creation to last sample. All [five manifests](evidence.csv) match the local source hashes at review (base `5e54465` plus comparison changes). Each fresh worker used the [same settings](protocol.md#fixed-input-comparison), the exact regenerated 368-incident fixture, 12,292 evaluated tokens and zero cache reuse. Each produced the same 358-token answer as the 16K pilot, 12/12 correct in order with thinking off. All five exited with code zero and verified recovery in 3.27–4.02 s.
+
+| Slot | Run suffix | First text (s) | Request (s) | Input tok/s | Output tok/s | Min free VRAM (GiB) | Min available RAM (GiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128K | 3a44da30 | 7.96 | 16.76 | 1,546 | 40.56 | 4.76 | 26.90 |
+| 96K | 1dcbebdf | 7.75 | 16.49 | 1,587 | 40.88 | 5.34 | 26.90 |
+| 64K | 88085822 | 7.75 | 16.49 | 1,588 | 40.81 | 5.90 | 26.95 |
+| 32K | 579ef16d | 7.75 | 16.41 | 1,587 | 41.23 | 6.41 | 27.02 |
+| 16K | ce21cc5d | 7.76 | 16.39 | 1,585 | 41.37 | 6.60 | 27.06 |
+
+- **Allocation.** From 16K to 128K the GPU KV buffers grew by 1,338.75 MiB and the GPU compute buffer by 548.41 MiB. Together they account for about 1.84 GiB. Request time rose 2.28% and generation rate fell 1.96%. One observation per window cannot distinguish small timing differences from order or cache effects. The 128K worker ran first, took 3.96 s to load versus 1.96 s subsequently and read 78.8 MiB from storage during chat versus 0–7.6 MiB subsequently. Preflight took 75.97 s for the full check and 0.66–2.27 s thereafter. All these checks and loads are excluded from request latency.
+- **Occupancy.** At 128K, moving from 12,292 to 98,294 actual input tokens across the two series raised first-text time from 7.96 to 82.86 s and request time from 16.76 to 94.37 s. About 97% of the additional wait preceded first text. Generation fell from 40.56 to 31.03 tok/s. A large allocation is viable here when headroom permits, but sending large histories has a substantial cost. No full-window test or independent accuracy validation yet.
+- **Health.** Across 128 watchdog samples there were no resource warnings, fatal faults or swap movement. Existing swap stayed at 496 KiB. Peak memory PSI full avg10 was 0.05%, CPU 60.5 °C and GPU edge/junction/memory 49/74/60 °C. Worker RSS during chat peaked at 5.09–5.46 GiB. GPU busy readings had medians of 96% before first text and 60% during generation. The 272 W cap stayed configured. Prompt samples averaged 240 W with 6/35 above 272 W and peak 309 W. Generation averaged 123 W with 0/45 above and peak 170 W. The split uses first text as an approximation. The cause of the readings above the cap is unresolved.
+- **Diagnostics.** In addition to the prior integrated display boot advisory, three nonfatal AMDGPU `svm_range_deferred_list_work` CPU-time messages occurred during loading at 64K, 32K and 16K, about 2.4–2.5 s before chat. The earlier series also had this message. All five workers reported disabling the fused top-k mask because layer 3 was on the CPU and the mask on ROCm0. Record both signals in the placement comparison. Neither observation establishes a bottleneck or a reason to change kernel or power settings.
+
+### Placement test and remaining plan
+
+**Step A1 · 35 versus 36.** Owner batch `placement-1f7d4d26a7f941c1bc9f551d841031ad` took 184.8 s from creation to last sample. The [six runs](evidence.csv) matched the source hashes at review (base `5e54465` plus uncommitted changes), pinned runtime and model hash, prior 32K control `579ef16d`, and the same 12,292-token request. Each used the requested split with lazy CPU embeddings, thinking and MTP off. All six workers evaluated the whole input with no cache reuse, gave the identical correct 358-token answer (12/12 records), exited with code zero and verified recovery in 3.16–3.42 s. These repetitions measure performance on one task.
+
+| Measurement at 32K | 35 layers | 36 layers |
+| --- | ---: | ---: |
+| Median request time, range (s) | 16.360 (16.336–16.511) | 15.591 (15.573–15.604) |
+| Median first visible text (s) | 7.754 | 7.342 |
+| Median input / output tok/s | 1,586 / 41.48 | 1,675 / 43.28 |
+| Median worker CPU time during chat (thread-seconds) | 65.81 | 60.99 |
+| GPU model buffer (MiB) | 16,585.56 | 17,044.05 |
+| Minimum free VRAM / available RAM (GiB) | 6.41 / 27.00 | 5.96 / 26.97 |
+| Median GPU busy during prompt / generation | 96% / 61% | 96% / 62% |
+| Mean sampled GPU power during prompt / generation (W) | 238 / 123 | 236 / 135 |
+
+- **Decision.** The 36-layer worker saved 0.907, 0.746 and 0.787 s in the three pairs. Median request time fell 4.70% (excluding checks and loading), short of 5%. Median thread CPU time fell 7.32% at a cost of 0.45 GiB less free VRAM. Keep 35 as the baseline. The consistent gains and 5.96 GiB minimum remaining at 36 justify testing one more layer against 35. No assumption of equal cost or speedup per layer.
+- **Resources.** In 148 watchdog samples no resource warnings, fatal faults, swap movement or measurable full avg10 memory pressure occurred. Existing swap stayed at 496 KiB. CPU peaked at 61 °C, GPU edge/junction/memory at 50/75/62 °C. The configured cap stayed at 272 W. Eight of 42 prompt readings exceeded it, peaking at 307 W. None of 51 generation readings did. Cause unresolved. One nonfatal AMDGPU SVM workqueue message appeared in `c3bc2415`. All six workers logged disabling the fused top-k mask. The extra layer did not remove this fallback.
+
+**Step A2 · 35 versus 37.** Owner batch `placement-6c64794849ba485591ac49f7cefe2d23` took 181.72 s from creation to last sample. All [six attempts](evidence.csv) matched the source hashes at review (base `5e54465` plus local changes), pinned runtime and model, prior control and verified A1 series. All six workers evaluated the same 12,292 uncached tokens, produced the same correct 358-token answer with thinking and MTP off and 12/12 records, exited with code zero and verified recovery in 3.07–3.41 s.
+
+| Measurement at 32K | 35 layers | 37 layers |
+| --- | ---: | ---: |
+| Median request time, range (s) | 16.445 (16.337–16.497) | 14.686 (14.611–14.701) |
+| Median first visible text (s) | 7.753 | 6.942 |
+| Median input / output tok/s | 1,586 / 41.16 | 1,772 / 46.24 |
+| Median CPU time summed across worker threads (s) | 66.21 | 55.11 |
+| GPU model buffer (MiB) | 16,585.56 | 17,502.54 |
+| Minimum free VRAM / available RAM (GiB) | 6.41 / 27.03 | 5.51 / 27.03 |
+| Median GPU busy during prompt / generation | 96% / 61% | 96% / 66% |
+| Mean sampled GPU power during prompt / generation (W) | 239 / 123 | 252 / 150 |
+
+- **Decision.** 37 saved 1.89, 1.64 and 1.76 s in the three pairs and reduced median request time by 10.70%. Generation rate rose 12.33% and worker CPU time fell 16.76%. This clears the screen. The cost was about 0.90 GiB less free VRAM. All six workers still logged disabling the fused top-k mask. The measurements cover a single repeated case. Confirm 37 on fresh data and longer inputs before accepting a common placement.
+- **Resources.** No resource warnings, fatal faults or swap movement across 145 samples. Existing swap stayed at 496 KiB. Peak memory PSI full avg10 was 0.02%, CPU 61 °C and GPU edge/junction/memory 50/74/62 °C. The 272 W cap remained configured. Eight of 39 prompt readings exceeded it, peaking at 308 W, versus zero of 51 generation readings. Cause unresolved. One nonfatal AMDGPU SVM workqueue message appeared in the first 35-layer run.
+
+**Final Step A result.** Owner batch `confirm-9b9b4a0bf8b54ca1b7761b70f36ed290` ended after 532.63 s. The [nine runs](evidence.csv) matched the source hashes at review, pinned build, placement and regenerated fixtures. Eight requests passed, one returned incorrect data and the final three were never sent. All nine completed generation without reasoning or prompt reuse, exited with code zero and verified recovery in 3.05–4.01 s. The stopped batch produced no common 32K/128K selection.
+
+| 32K, three matched inputs | 35 layers | 37 layers |
+| --- | ---: | ---: |
+| Exact responses | 3/3 | 3/3 |
+| Median request time, range (s) | 24.91 (24.86–24.94) | 22.41 (22.39–22.54) |
+| Median first text (s) | 15.85 | 14.34 |
+| Median input / output tok/s | 1,554 / 39.24 | 1,716 / 43.82 |
+| Median worker CPU time summed across threads (s) | 98.11 | 82.64 |
+| Minimum free VRAM (GiB) | 6.41 | 5.51 |
+
+- **32K.** All six requests returned the 12 requested records correctly. The three pairs used 24,608, 24,626 and 24,598 input tokens. Recomputing the predeclared per-window rule from the individual files gives three wins for 37 by 2.51, 2.40 and 2.45 s. Median latency fell 10.04%. Use 37 for the 32K benchmark only.
+- **128K.** Seed 84201 (98,398 tokens) passed at both placements in 94.79 s at 35 and 88.57 s at 37. The next 37-layer request, `3101ee02`, evaluated all 98,386 tokens of seed 84202 and ended normally at 359 output tokens in 88.73 s. It matched 11/12 records. For record 8, `INC-466433`, the ID and service were right. The correct team, minutes and action were cobalt, 50 and rotate. The response gave jade, 120 and rollback, a combination present in two other orders incidents. This is a content error. The same seed never ran with 35 layers, so placement causation is unknown. No accuracy or placement recommendation follows at 128K.
+- **Health.** Across 496 samples no resource warnings, fatal faults or swap movement. Minimum available RAM was 26.79 GiB. Free VRAM at 128K reached 4.76 GiB with 35 and 3.86 GiB with 37. Peak PSI full avg10 was 0.01%, CPU 65.375 °C and GPU edge/junction/memory 59/84/72 °C. With the cap still set to 272 W, 92/325 prompt and 0/83 generation readings exceeded it, peaking at 323 W. The cause remains unresolved. One nonfatal AMDGPU SVM workqueue message occurred in `09ed7831`.
+
+**Next · Step B at 32K.** Run `PYTHONPATH=src python3 -B -m llmbench backend --run-six`. The [backend protocol](protocol.md#step-b--backend-comparison) requires the completed 32K block and preserves the 128K failure. The command alternates three ROCm/Vulkan pairs with the same three inputs and 37 GPU layers. It checks both runtimes before loading and saves `.local/smoke/backend-<id>.json`. The installed Vulkan library, loader and Radeon driver files were fingerprinted. GPU devices were unavailable in the coding environment, so live discovery and Vulkan viability remain unverified. The offline preview and 114 tests passed. No inference was run during implementation.
+
+1. **Backend.** Review paired latency, rates, startup, power and headroom before selecting a backend for further trials. No service changes or automatic promotion.
+2. **Long inputs.** Revisit the 128K content failure during quality work only if long-document accuracy is required. A matched comparison on the same failing case would be needed to investigate placement sensitivity.
+3. **Drafting.** Evaluate speculative decoding separately on code and prose only after verifying build support. Keep the original Ollama profile stopped. A future Ollama handoff needs independently verified equivalent controls and a live service test.
+4. **Phase 4 · Quality and budget.** Compare thinking off and the lowest verified effort at identical budgets on scored multi-step, code, structured output and retrieval tasks. Then vary output allowance and measure truncation, quality and time to usable text. Verify the controls on the chosen engine.
+5. **Phase 5 · Confirmation.** Freeze a candidate and test unseen records, repeated cold and warm runs, and a monitored 10-minute normal desktop session. Extend only after review. Publish a machine-readable profile and standalone AI-Context.md only for a validated execution path, with measured limits and unknowns.
+
+### What the installed model uses
+
+The [Qwen model card](https://huggingface.co/Qwen/Qwen4-35B-A3B) distinguishes the 35B mixture of experts (about 3B active per token), an additional 20B n-gram lookup table and a 2B multi-token prediction module (MTP). We use the installed quantized Q4_K_M text model. The 35/42 layer count describes GPU placement. The remaining layers still participate on the CPU. The worker uses no vision projector and speculative decoding is disabled.
+
+All five pilot logs show `per_layer_token_embd.weight` with lazy reads enabled. The CPU maps include 13,428.04 MiB (13.11 GiB) for the table and a separate 3,851.49 MiB mapping. The ROCm model buffer is 16,585.56 MiB. File-backed pages can be brought into normal RAM on demand and reclaimed. These mapping sizes do not measure resident RAM. The small chat read deltas above give no evidence that the whole table is reread per request. The q8_0 key and value caches are separate from weight quantization. All five templates logged `thinking = 0` with `--reasoning off` and `enable_thinking=false`, and the responses contained no reasoning events.
+
+### Performance research · 2026-12-20
+
+- The supplied transcript of [the speed comparison](https://www.youtube.com/watch?v=3J3ExNrq1cg) separates drafting and workload type (4–8 min), cache and prompt length (8–12 min), table placement and expert caching (13–17 min), and engines and concurrency (17 min onward). For this PC, measure time to first text and single-request completion separately. Distinguish prompt processing from generation, reused prefixes from fresh inputs and aggregate throughput from one user's latency. Keep lazy table reads. An expert cache changes which expert weights stay on the GPU and needs a separate experiment. The video's cache-kernel results on other GPUs do not establish an AMD KV choice.
+- Two other indexed video descriptions illustrate the problem with headline rates. The [300 tok/s AMD setup](https://www.youtube.com/watch?v=nSEdPAhl05M) attributes that figure to an engine author's code output after a 65K prompt. The [24 GB fit comparison](https://www.youtube.com/watch?v=SvUHE1YhLCg) uses the same GPU with Windows, Ollama 0.40.21, 8K and temperature 0.7. Neither is a matched local run. Only the supplied transcript and public descriptions were available for the video analysis.
+- The [independent RX 7900 XTX study](https://github.com/ggml-org/llama.cpp/discussions/34180) and [raw llama.cpp rows](https://raw.githubusercontent.com/ottoineurope/rx7900xtx-llm-benchmarks/main/runtime-screen.csv) report 58,164 input tokens in a 128K slot, Q4_K_M and q8_0 KV. ROCm processed 2,382 input and 70 output tok/s. Vulkan processed 2,109 input and 93 output tok/s. These are separate from the Ollama rows below. The host used a 7900X, 64 GB, Mint and automatic fitting. Runtime and model hashes are unmatched. The outputs also differed in length. The [32 GB community report](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/discussions/47) used different UD-IQ4_XS weights and MTP. Neither comparison predicts local throughput.
+- [Unsloth's measurements](https://unsloth.ai/docs/models/qwen4) on an RTX 5090 with UD-Q4_K_XL, greedy decoding and thinking off found about 27% higher generation speed on code versus 4% on prose with three draft tokens. Treat the speedup as task dependent. Verify support in our pinned build before testing MTP. It is independent of thinking effort.
+
+The original Ollama resource stops argue against jumping directly to all layers on GPU.
 
 ## Phase 3 · Allocation
 

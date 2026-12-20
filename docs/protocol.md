@@ -105,6 +105,55 @@ Does a fresh worker process and accurately retrieve records from a prompt occupy
 - Preserve the independent one-second watchdog and every Phase 1 resource, fault, client, cancellation, exit and release rule. Allow 180 s for load, 30 s for sizing, 300 s for the single chat, 45 s for recovery and 720 s overall including file verification. No automatic retries or progression. Inspect any failure before another manual decision.
 - Record preflight time and process storage reads separately. During loading and chat supplement the watchdog with roughly 250 ms samples of dedicated GPU utilization and VRAM use, worker resident RAM including anonymous and file-backed pages, worker swap and Linux storage read counters. The chat read delta excludes loading. RSS can include shared pages. Storage accounting can miss reads served from cache or attributed elsewhere. Missing observations remain unknown. This single synthetic retrieval case cannot establish general application quality or sustained stability.
 
+### Fixed-input comparison
+
+What does reserving a larger window cost for the same request? After all five workload passes, `compare --run-five` authorizes one descending sequence of previously verified sizes (128K, 96K, 64K, 32K, 16K). `compare --run-once` authorizes only the first case. Plain `compare` is offline. Require the matching prior series, regenerate the 368-incident 16K fixture, and verify its hash, request, answer key and earlier result. Never submit text read from a saved response.
+
+Hold one exclusive lock. Check the installed GGUF SHA-256 once per invocation. In that same process check device, inode, length, mtime and ctime against the verified files before reusing the digest and around each worker. Repeat runtime hashes, device discovery, live preflight, watchdog and recovery for every case. Require the same boot, 35/42 layers on ROCm0, the 13,428 MiB lazy CPU embedding mapping and a thinking-off template. Keep the existing q8_0 KV, attention, thread, batch, sampling and output settings.
+
+Each fresh worker gets one template and token count check with no resizing. Require exactly 12,292 tokens before sending the single chat. Keep all workload score, cache, timing and release checks. Require 12/12 correct and verified recovery before continuing. Limit the sequence to 1,200 seconds and each case to 720 seconds or the remaining time, whichever is shorter. Stop on any error or interruption. No retry or resume.
+
+Save every case independently. Update the comparison JSON after each case with its run ID and outcome. For successes, compare first visible text, total request time, input and generation rates, minimum free VRAM and sampled GPU watts. Use first text as an approximate boundary between prompt processing and generation. Count readings above the reported cap separately in each phase. Missing samples are unknown. Check load time, RAM and reads in the individual results. File cache warmth and test order may affect these single observations. Require repetitions and new tasks before selecting a default.
+
+### GPU placement comparison
+
+Does one additional GPU layer reduce request latency at 32K? Plain `placement` previews offline. Only `placement --run-six` authorizes the sequence 35/36, 36/35, 35/36. Check the original workload prerequisites and the saved 32K fixed-input control against the current profile, source fixture and answer key. Pin the same ROCm build, Q4_K_M weights, 32,768-token slot, CPU-mapped lazy embedding table, q8_0 K/V, Flash Attention, 512 batch and microbatch, six threads, temperature zero, thinking and MTP off. Vary only `-ngl`. Verify the logged split before chat.
+
+Reuse the fixed-input timing, file checks, exclusive lock, independent monitoring and recovery protocol above. Limit the batch to six serial fresh workers and six chats in 1,200 seconds, each case at most 720 seconds within the remaining budget. Require exactly 12,292 uncached input tokens, 12/12 correct records, normal stop below the 1,024-token limit and verified recovery per worker. For this comparison stop at the first resource warning, including any watchdog sample with at most 3 GiB free VRAM. Stop on any other failure or interruption. No retry or automatic progression.
+
+Compare request time excluding preflight and loading. Report median and range per placement and the three paired differences (35 minus 36). Flag 36 for review only if its median is at least 5% lower and it wins at least two pairs. All six cases must pass for a decision. Inspect the extra VRAM cost, prompt and generation rates, power by phase, swap, memory pressure and driver diagnostics. Worker CPU seconds are summed across threads over the sampled chat interval. Missing supplemental readings remain unknown. Record whether the log reports disabling the fused top-k mask. Absence of the message alone cannot prove use of the optimization. A candidate still requires separate confirmation on fresh data and longer inputs. This command never switches backend or enables drafting.
+
+#### Follow-up with 37 GPU layers
+
+The 36-layer comparison won all three pairs but missed the 5% median threshold. Keep 35 as control. Test whether 37 clears the same threshold with acceptable headroom. The separate `placement --candidate 37 --run-six` command authorizes exactly the sequence 35/37, 37/35, 35/37 unless stopped early. Without `--run-six` it previews offline. Require the previous 35/36 batch to have passed all six execution and release checks, matching saved plans, prompt, scores and timing summary. Its performance decision remains unchanged. Use the same fixture, 32K settings, limits, monitoring and scoring above, with differences calculated as 35 minus 37. No further layer increase or automatic promotion. Review results before a separate confirmation or backend comparison.
+
+#### Final placement confirmation
+
+Does the 37-layer gain persist with fresh incident logs and longer inputs? Use `confirm` for offline preview. Only `confirm --run-twelve` authorizes this fixed batch. Require the previous verified 35/36 series and a matching 35/37 series that met both performance criteria. Repeat the same model, ROCm, lazy embeddings, thinking-off, MTP-off, K/V, thread and sampling settings. Keep the 1,024-token generation allowance and 512-token margin.
+
+| Window | Target input tokens | Incidents | Seeds in order | GPU layers per pair |
+| --- | ---: | ---: | --- | --- |
+| 32K | 24,576 | 743 | 84101, 84102, 84103 | 35/37, 37/35, 35/37 |
+| 128K | 98,304 | 2,988 | 84201, 84202, 84203 | 35/37, 37/35, 35/37 |
+
+Use the existing synthetic incident generator with six new seeds. Each pair uses the same prompt and answer key. Pin the hash before loading, tokenize once per worker and reject a first rendered count outside 74–76% of the slot or a second count different from its partner. Require all tokens evaluated, explicit zero reuse, normal stop, all 12 records correct in order and verified release. Persist individual cases and update the batch summary after each case.
+
+Use the placement watchdog, single exclusive lock and file checks above. At most 12 serial workers, one chat per worker, 1,200 seconds total and at most 720 seconds per case within that budget. Stop on the first resource warning, fault, mismatched input, incorrect answer, interruption or uncertain release. Keep the strict 3 GiB free VRAM warning. After each 128K control require more than 4 GiB free at its minimum to continue. This additional 1 GiB allowance reflects the observed 0.90 GiB cost at 32K and does not guarantee the same cost at 128K. No retry or resume.
+
+Score each window separately. For a common ROCm baseline, require 37 to win at least two of three matched pairs and reduce median request time by at least 5% at **both** sizes. Otherwise keep 35 after a complete batch. A stopped batch yields no new selection. Review the saved results before moving to backend comparison. End placement testing here unless a specific failure prevents interpretation. No automatic changes to the runtime or model.
+
+### Step B · Backend comparison
+
+Does standalone Vulkan reduce total request time relative to ROCm on the same RX 7900 XTX at 32K? The completed 32K confirmation block qualifies 37 layers for this comparison only. Leave the stopped 128K block and the common placement decision unresolved. Require the six matching 32K confirmation manifests, verified recovery, prompt hashes, regenerated answers, evaluated counts and the original per-window performance screen. The exclusive lock continues to reject interrupted runs or uncertain cleanup at any context.
+
+Plain `backend` previews offline. Only `backend --run-six` authorizes six fresh serial workers. Use seeds 84101, 84102 and 84103 with ROCm/Vulkan, Vulkan/ROCm and ROCm/Vulkan respectively. Require 24,608, 24,626 and 24,598 input tokens respectively from the saved evidence, rendered once per worker. Hold the installed Q4_K_M weights, 37/42 split, lazy CPU embedding table, 32,768-token slot, q8_0 K/V, Flash Attention, 512 batch and microbatch, six threads, temperature zero, 1,024-token generation allowance, thinking off and MTP off constant.
+
+Pin both GPU libraries, the Vulkan loader, Radeon ICD manifest and driver alongside the existing llama.cpp build. Recheck files and discover both devices before each case. Use separate child environments. Apply [Mesa PCI selection](https://docs.mesa3d.org/envvars.html#envvar-DRI_PRIME) and the [Vulkan driver's manifest](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md) only to the Vulkan child. Disable Mesa's disk shader cache for that child. Require the discrete RX 7900 XTX on ROCm0 and isolated Vulkan0 respectively. Verify actual device, GPU and CPU buffers, q8_0 KV, Flash Attention and at least 14 GiB of dedicated VRAM consumption above baseline before dispatch. The observed 37-layer ROCm model buffer alone was 17,502.54 MiB. Stop on fallback or unknown placement.
+
+Keep the placement watchdog and first-warning stops, including the 3 GiB free VRAM threshold. Bound checks and execution to 1,200 seconds overall, 720 seconds per case within that time, 180 seconds for load, 30 for sizing, 300 for chat and 45 for release. Require zero reuse, all 12 records exactly correct, normal completion and verified cleanup each time. Stop on any fault or interruption. No retry or automatic progression.
+
+Compare paired request times, median and range, first text, prompt and output rates, startup, power and headroom. The primary metric excludes preflight and loading. Flag Vulkan for review only after six passes, at least two faster pairs and at least 5% lower median latency. Keep launch-to-answer times separately, particularly for first-use compilation. The result applies to this 32K workload only.
+
 ## Final handoff
 
 Write one tested profile in configs/qwen4.toml and a self-contained AI-Context.md of about 300–500 words. Include the following.

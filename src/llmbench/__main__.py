@@ -7,12 +7,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from . import console, desktop, evidence, llama, monitor, ollama, smoke
-from .profile import (ALLOCATION_CONTEXTS, CONTEXT, WORKLOAD_CONTEXTS, llama_preview,
+from . import backend, compare, confirmation, console, desktop, evidence, llama, monitor, ollama, placement, smoke
+from .profile import (ALLOCATION_CONTEXTS, CONTEXT, PLACEMENT_CANDIDATES, WORKLOAD_CONTEXTS, llama_preview,
                       repeat_preview, smoke_preview, workload_preview)
 
 
-def preflight(engine="ollama", weights="installed", *, context=CONTEXT):
+def preflight(engine="ollama", weights="installed", *, context=CONTEXT, verified=None, device=None):
     blockers, warnings = [], []
     extra = {}
     service = desktop.service(blockers)
@@ -42,9 +42,17 @@ def preflight(engine="ollama", weights="installed", *, context=CONTEXT):
         if blockers:
             extra["llama.cpp"] = {"weights": weights, "skipped": "Blocked before file verification"}
         else:
-            print("Checking runtime and model SHA-256 on disk. Allow 1–3 minutes. No model loaded.",
-                  file=sys.stderr, flush=True)
-            extra["llama.cpp"] = llama.inventory(blockers, llama_preview(weights, context=context))
+            plan = llama_preview(weights, context=context)
+            if device is not None:
+                plan.update(backend_test=True, device=device)
+                print("Verifying ROCm and Vulkan on the RX 7900 XTX.", file=sys.stderr, flush=True)
+            if verified is None:
+                print("Checking runtime and model SHA-256 on disk. Allow 1–3 minutes. No model loaded.",
+                      file=sys.stderr, flush=True)
+                extra["llama.cpp"] = llama.inventory(blockers, plan)
+            else:
+                print("Rechecking runtime, model file identity and GPU.", file=sys.stderr, flush=True)
+                extra["llama.cpp"] = llama.inventory(blockers, plan, verified=verified)
         extra["llama.cpp"]["requested_context"] = context
     host = desktop.snapshot(blockers, warnings, strict=engine == "llama.cpp")
     return {
@@ -68,20 +76,60 @@ def interrupt(signum, frame):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Local Qwen 4 benchmark")
-    parser.add_argument("action", choices=("dry-run", "preflight", "smoke", "repeat", "workload", "review"))
-    parser.add_argument("--engine", choices=("ollama", "llama.cpp"), default="ollama")
+    parser = argparse.ArgumentParser(description="Local Qwen 4 benchmark", allow_abbrev=False)
+    parser.add_argument("action", choices=("dry-run", "preflight", "smoke", "repeat", "workload",
+                                          "compare", "placement", "confirm", "backend", "review"))
+    parser.add_argument("--engine", choices=("ollama", "llama.cpp"))
     parser.add_argument("--weights", choices=("installed", "ud-iq4-xs"),
                         help="Standalone weights (default: installed Ollama Q4_K_M)")
-    parser.add_argument("--context", type=int, choices=(CONTEXT, *ALLOCATION_CONTEXTS), default=CONTEXT,
+    parser.add_argument("--context", type=int, choices=(CONTEXT, *ALLOCATION_CONTEXTS),
                         help="Standalone context in tokens, 4096 by default")
     parser.add_argument("--run-once", action="store_true", help="Authorize one real smoke or workload request")
+    parser.add_argument("--run-five", action="store_true", help="Authorize five fixed-input windows (compare only)")
+    parser.add_argument("--candidate", type=int, choices=PLACEMENT_CANDIDATES,
+                        help="GPU layers to compare with 35 (placement only, default 36)")
+    parser.add_argument("--run-six", action="store_true", help="Authorize three placement or backend pairs")
+    parser.add_argument("--run-twelve", action="store_true", help="Authorize six final placement pairs (confirm only)")
     parser.add_argument("--run-three", action="store_true",
                         help="Authorize the three-request repeatability test (repeat only)")
     parser.add_argument("--resolve", action="store_true",
                         help="Resolve an unverified release after journal and recovery review")
     parser.add_argument("--json", action="store_true", help="Print full JSON instead of a summary")
     args = parser.parse_args(argv)
+    if args.run_five and args.action != "compare":
+        parser.error("--run-five applies only to compare")
+    if args.run_six and args.action not in ("placement", "backend"):
+        parser.error("--run-six applies only to placement and backend")
+    if args.candidate is not None and args.action != "placement":
+        parser.error("--candidate applies only to placement")
+    if args.run_twelve and args.action != "confirm":
+        parser.error("--run-twelve applies only to confirm")
+    if args.action in ("placement", "confirm", "backend"):
+        if (args.engine == "ollama" or args.weights == "ud-iq4-xs" or args.context is not None
+                or args.resolve or args.run_once or args.run_three):
+            parser.error(f"{args.action} requires the fixed llama.cpp plan and installed weights")
+        if not (args.run_six or args.run_twelve):
+            if args.action == "backend":
+                preview = backend.preview()
+            else:
+                preview = confirmation.preview() if args.action == "confirm" else placement.preview(args.candidate or 36)
+            print(json.dumps(preview, indent=2))
+            return 0
+        if args.json:
+            parser.error("Live comparisons save their JSON summary automatically")
+        args.engine = "llama.cpp"
+    if args.action == "compare":
+        if (args.engine == "ollama" or args.weights == "ud-iq4-xs" or args.context is not None
+                or args.resolve or args.run_three or (args.run_once and args.run_five)):
+            parser.error("compare uses fixed llama.cpp windows and installed weights. Choose one run mode")
+        if not (args.run_once or args.run_five):
+            print(json.dumps(compare.preview(), indent=2))
+            return 0
+        if args.json:
+            parser.error("Live compare writes a JSON summary and individual run files automatically")
+        args.engine = "llama.cpp"
+    args.engine = args.engine or "ollama"
+    args.context = args.context or CONTEXT
     if args.weights and (args.engine != "llama.cpp" or args.action == "review"):
         parser.error("--weights requires a llama.cpp experiment")
     weights = args.weights or "installed"
@@ -92,7 +140,7 @@ def main(argv=None):
         parser.error("--resolve is only valid with review")
     if args.resolve and args.json:
         parser.error("--json does not apply to --resolve")
-    if args.action != "workload" and (args.action == "smoke") != args.run_once:
+    if args.action not in ("workload", "compare") and (args.action == "smoke") != args.run_once:
         parser.error("Use smoke or workload with --run-once for one inference request")
     if args.run_three and args.action != "repeat":
         parser.error("--run-three applies only to repeat")
@@ -127,14 +175,22 @@ def main(argv=None):
     def inspect():
         return preflight(args.engine, weights, context=args.context) if args.engine == "llama.cpp" else preflight()
 
-    if args.action in ("smoke", "repeat", "workload"):
+    if args.action in ("smoke", "repeat", "workload", "compare", "placement", "confirm", "backend"):
         previous = {sig: signal.signal(sig, interrupt)
                     for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP)}
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
+            if args.action == "backend":
+                return compare.run(preflight, backend_test=True)
+            if args.action in ("compare", "placement", "confirm"):
+                return compare.run(preflight, five=args.run_five, run_six=args.run_six,
+                                   candidate=args.candidate, confirm=args.run_twelve)
             return smoke.run(inspect, args.engine, weights, repeat=args.run_three, context=args.context,
                              as_json=args.json, long_input=args.action == "workload")
-        except (OSError, RuntimeError) as error:
+        except KeyboardInterrupt:
+            print("Stopped between requests. No automatic resume.", file=sys.stderr)
+            return 130
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
             parser.error(str(error))
         finally:
             signal.alarm(0)

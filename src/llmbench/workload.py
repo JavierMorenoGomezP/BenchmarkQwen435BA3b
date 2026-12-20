@@ -46,23 +46,33 @@ def fixture(plan, count):
     return prompt, expected, positions
 
 
+def request_data(plan, count):
+    prompt, expected, positions = fixture(plan, count)
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    if "fixed_records" in plan and digest != plan["expected_prompt_sha256"]:
+        raise RuntimeError("Regenerated prompt differs from the pinned workload")
+    body = {**plan["body"], "messages": [{"role": "user", "content": prompt}]}
+    return dict(body=body, expected=expected, positions=positions, prompt_sha256=digest)
+
+
 def prepare(plan, count_tokens):
     """Bounded local formatting/tokenization only. A failed operation is never retried."""
     target = plan["target_prompt_tokens"]
-    count = target // 32
+    count = plan.get("fixed_records", target // 32)
     rounds = []
     for _ in range(plan["max_sizing_rounds"]):
-        prompt, expected, positions = fixture(plan, count)
-        body = {**plan["body"], "messages": [{"role": "user", "content": prompt}]}
-        tokens = count_tokens(body)
+        data = request_data(plan, count)
+        tokens = count_tokens(data["body"])
         if type(tokens) is not int or tokens <= 0:
             raise ValueError("Invalid rendered token count")
         rounds.append({"records": count, "tokens": tokens})
+        if "fixed_records" in plan and abs(tokens - target) > plan["tolerance_tokens"]:
+            raise RuntimeError(f"Fixed input rendered as {tokens} tokens. Expected {target} "
+                               f"± {plan['tolerance_tokens']}. No chat sent")
         if abs(tokens - target) <= plan["tolerance_tokens"]:
-            if tokens + body["max_tokens"] + plan["margin_tokens"] > plan["context"]:
+            if tokens + data["body"]["max_tokens"] + plan["margin_tokens"] > plan["context"]:
                 raise ValueError("Insufficient output reserve")
-            return dict(body=body, expected=expected, positions=positions, prompt_tokens=tokens,
-                        prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), rounds=rounds)
+            return dict(data, prompt_tokens=tokens, rounds=rounds)
         count = round(count * target / tokens)
     raise RuntimeError("Prompt outside target range. No chat sent")
 

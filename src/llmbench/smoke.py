@@ -105,6 +105,10 @@ def observe(result, packet):
         result["model"] = packet["model"]
     if packet["faults"]:
         raise RuntimeError(" / ".join(packet["faults"]))
+    if (result.get("placement_test") or result.get("backend_test")) and (
+            packet["warnings"] or sample["free_vram_bytes"] <= 3 * desktop.GIB):
+        result["stop_sample"] = packet
+        raise RuntimeError("Placement resource warning. Stop the batch")
     return sample
 
 
@@ -156,6 +160,9 @@ def worker_sample(server, record, result, phase, *, force=False):
     values = desktop.worker_readings(server.process.pid)
     if not summary["count"]:
         summary["initial_read_bytes"] = values["storage_read_bytes"]
+        summary["initial_cpu_s"] = values.get("cpu_s")
+    if values.get("cpu_s") is not None and summary["initial_cpu_s"] is not None:
+        summary["cpu_s"] = values["cpu_s"] - summary["initial_cpu_s"]
     summary.update(count=summary["count"] + 1, last_s=now)
     for key, value in values.items():
         if value is not None:
@@ -211,7 +218,7 @@ def request(plan, record, result, watcher, server=None):
     result["release"] = "unverified"
     result["response"] = None
     case = plan.get("case", "cold")
-    record.event("request_started", case=case)
+    record.event("request_started", case=case, monotonic=time.monotonic())
     print(f"Sending {case} request. Ctrl+C cancels the client.", file=sys.stderr, flush=True)
     deadline = time.monotonic() + min(REQUEST_SECONDS, plan["timeout_seconds"])
     try:
@@ -233,7 +240,7 @@ def request(plan, record, result, watcher, server=None):
             result["response"] = client.stats
             if "cases" in plan:
                 result["responses"].append({"case": case, **client.stats, "error": client.error})
-            record.event("request_ended", case=case, response=client.stats, error=client.error)
+            record.event("request_ended", case=case, monotonic=time.monotonic(), response=client.stats, error=client.error)
             worker_sample(server, record, result, "chat", force=True)
     if client.error:
         raise RuntimeError(client.error)
@@ -336,6 +343,10 @@ def standalone(plan, record, result, watcher):
                 continue
             if any(w.endswith(" warning") for w in packet["warnings"]):
                 raise RuntimeError("Resource warning before chat")
+            if plan.get("backend_test"):
+                occupied = result["baseline"]["free_vram_bytes"] - result["last"]["free_vram_bytes"]
+                if occupied < 14 * desktop.GIB:
+                    raise RuntimeError("Cannot confirm dedicated VRAM residency for the 37-layer worker")
             if time.monotonic() >= deadline:
                 raise TimeoutError("llama.cpp loading deadline exceeded")
             break
@@ -419,6 +430,7 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
         raise RuntimeError("Repeatability requires the installed standalone profile")
     plan = llama_preview(weights) if engine == "llama.cpp" else smoke_preview()
     with evidence.locked():
+        prior = None
         if repeat or context in ALLOCATION_CONTEXTS:
             prior = evidence.passing_smoke(plan)
             plan = repeat_preview()
@@ -426,68 +438,94 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
             if context in ALLOCATION_CONTEXTS:
                 prior = evidence.passing_smoke(plan)
                 plan = workload_plan(context, prior) if long_input else allocation_plan(context, prior)
-        plan["offline"] = False
-        record = evidence.Record(plan)
-        result = {"run_id": record.path.name, "engine": engine, "status": "failed", "load_observed": False,
-                  "release": "not requested", "response": None, "samples": 0,
-                  "min": {}, "max": {}, "diagnostics": []}
-        watcher = None
-        if engine == "llama.cpp":
-            result["weights"] = weights
-        if repeat:
-            result.update(experiment="repeatability", prior_smoke=prior)
-        if context in ALLOCATION_CONTEXTS:
-            result.update(experiment=plan["experiment"], prior_repeat=prior, requested_context=context)
-            if long_input:
-                result.update(prior_workload=plan["prior_workload"], target_prompt_tokens=plan["target_prompt_tokens"])
-            if "prior_allocation" in plan:
-                result["prior_allocation"] = plan["prior_allocation"]
-        started = time.monotonic()
-        try:
-            reads = desktop.storage_reads("self") if long_input else None
-            report = preflight()
-            if long_input:
-                after = desktop.storage_reads("self")
-                result["preflight_s"] = time.monotonic() - started
-                result["preflight_read_bytes"] = after - reads if reads is not None and after is not None else None
-            evidence.save(record.path / "inventory.json", report)
-            result["diagnostics"].extend(report.get("journal_faults", []))
-            if report.get("journal_advisories"):
-                result["journal_advisories"] = report["journal_advisories"]
-                console.advisories(result["journal_advisories"], file=sys.stderr)
-            if engine == "llama.cpp" and "llama.cpp" not in report:
-                raise RuntimeError("Missing standalone preflight")
-            validate(report)
-            if context in ALLOCATION_CONTEXTS and report["llama.cpp"].get("requested_context") != context:
-                raise RuntimeError("Wrong allocation preflight")
-            watcher = Watchdog(initial_caps(report["desktop"]))
-            supervise(plan, record, result, watcher, report)
-            check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT)
-            if repeat and len(result["responses"]) != 3:
-                raise RuntimeError("Incomplete repeatability sequence")
-            result["status"] = "passed"
-        except KeyboardInterrupt:
-            result.update(status="interrupted", reason="Operator interruption")
-        except Exception as exc:
-            result["reason"] = f"{type(exc).__name__}: {exc}"
-        finally:
-            if watcher:
-                watcher.close()
-            if result["release"] != "not requested":
-                result["resource_changes"] = resource_changes(result)
-            if result["release"] == "unverified":
-                # A fast server failure can fall between two watchdog samples.
-                try:
-                    journal = monitor.Journal()
-                    journal.start = started
-                    tail = []
-                    journal.poll(tail)
-                    result["failure_journal"] = tail
-                except Exception as error:
-                    result["journal_error"] = str(error)
-            evidence.save(record.path / "result.json", result)
-        if as_json:
-            print(json.dumps(result, indent=2))
-        else:
-            console.result(result, record.path, reviewing=False)
+        result = attempt(plan, preflight, prior, as_json=as_json)
         return int(result["status"] != "passed")
+
+
+def attempt(plan, preflight, prior, *, as_json=False):
+    """Run a single plan inside the caller's exclusive evidence lock and deadline."""
+    context = plan.get("context", CONTEXT)
+    engine = plan.get("engine", "ollama")
+    weights = plan.get("weights", "installed")
+    repeat = plan.get("experiment") == "repeatability"
+    long_input = plan.get("experiment") == "workload"
+    plan["offline"] = False
+    record = evidence.Record(plan)
+    result = {"run_id": record.path.name, "engine": engine, "status": "failed", "load_observed": False,
+              "release": "not requested", "response": None, "samples": 0,
+              "min": {}, "max": {}, "diagnostics": []}
+    if "comparison_id" in plan:
+        result.update(comparison_id=plan["comparison_id"], comparison_index=plan["comparison_index"],
+                      source_workload=plan["source_workload"])
+    if plan.get("placement_test"):
+        result.update(placement_test=True, requested_gpu_layers=plan["gpu_layers"])
+    if plan.get("backend_test"):
+        result.update(backend_test=True, requested_device=plan["device"], requested_gpu_layers=plan["gpu_layers"])
+    watcher = None
+    if engine == "llama.cpp":
+        result["weights"] = weights
+    if repeat:
+        result.update(experiment="repeatability", prior_smoke=prior)
+    if context in ALLOCATION_CONTEXTS:
+        result.update(experiment=plan["experiment"], prior_repeat=prior, requested_context=context)
+        if long_input:
+            result.update(prior_workload=plan["prior_workload"], target_prompt_tokens=plan["target_prompt_tokens"])
+        if "prior_allocation" in plan:
+            result["prior_allocation"] = plan["prior_allocation"]
+    started = time.monotonic()
+    try:
+        reads = desktop.storage_reads("self") if long_input else None
+        report = preflight()
+        if long_input:
+            after = desktop.storage_reads("self")
+            result["preflight_s"] = time.monotonic() - started
+            result["preflight_read_bytes"] = after - reads if reads is not None and after is not None else None
+        evidence.save(record.path / "inventory.json", report)
+        result["diagnostics"].extend(report.get("journal_faults", []))
+        if report.get("journal_advisories"):
+            result["journal_advisories"] = report["journal_advisories"]
+            console.advisories(result["journal_advisories"], file=sys.stderr)
+        if engine == "llama.cpp" and "llama.cpp" not in report:
+            raise RuntimeError("Missing standalone preflight")
+        validate(report)
+        if plan.get("backend_test") and report["llama.cpp"].get("requested_device") != plan["device"]:
+            raise RuntimeError("Wrong backend preflight")
+        if context in ALLOCATION_CONTEXTS and report["llama.cpp"].get("requested_context") != context:
+            raise RuntimeError("Wrong allocation preflight")
+        watcher = Watchdog(initial_caps(report["desktop"]))
+        supervise(plan, record, result, watcher, report)
+        check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT)
+        if "comparison_id" in plan:
+            answer = result["response"]
+            if answer.get("cached_tokens") != 0:
+                raise RuntimeError("Fixed-input comparison requires explicit zero prompt cache reuse")
+            if any(answer.get(key) is None for key in ("first_visible_s", "generation_tok_s", "prompt_tok_s")):
+                raise RuntimeError("Incomplete fixed-input timing measurements")
+        if repeat and len(result["responses"]) != 3:
+            raise RuntimeError("Incomplete repeatability sequence")
+        result["status"] = "passed"
+    except KeyboardInterrupt:
+        result.update(status="interrupted", reason="Operator interruption")
+    except Exception as exc:
+        result["reason"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        if watcher:
+            watcher.close()
+        if result["release"] != "not requested":
+            result["resource_changes"] = resource_changes(result)
+        if result["release"] == "unverified":
+            # A fast server failure can fall between two watchdog samples.
+            try:
+                journal = monitor.Journal()
+                journal.start = started
+                tail = []
+                journal.poll(tail)
+                result["failure_journal"] = tail
+            except Exception as error:
+                result["journal_error"] = str(error)
+        evidence.save(record.path / "result.json", result)
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        console.result(result, record.path, reviewing=False)
+    return result
