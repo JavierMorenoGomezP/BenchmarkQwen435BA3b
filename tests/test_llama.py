@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from llmbench import chat, desktop, evidence, llama, monitor, profile, smoke
+from llmbench import chat, desktop, evidence, llama, monitor, profile, smoke, workload
 from llmbench.__main__ import main, preflight
 from test_smoke import inventory, packet
 
@@ -25,12 +25,12 @@ load_tensors:        ROCm0 model buffer size = 18000.10 MiB
 """
 
 
-def stream(model="qwen4-35b-a3b-q4-k-m", delta=None, end=True):
+def stream(model="qwen4-35b-a3b-q4-k-m", delta=None, end=True, prompt=25, generated=2):
     rows = [
         {"choices": [{"delta": delta or {"content": "42"}, "finish_reason": None}]},
         {"choices": [{"delta": {}, "finish_reason": "stop"}]},
-        {"choices": [], "usage": {"prompt_tokens": 25, "completion_tokens": 2},
-         "timings": {"prompt_n": 25, "predicted_n": 2, "prompt_ms": 100, "predicted_ms": 50}},
+        {"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": generated},
+         "timings": {"prompt_n": prompt, "predicted_n": generated, "prompt_ms": 100, "predicted_ms": 50}},
     ]
     data = "".join("data: " + json.dumps(dict(row, model=model)) + "\n\n" for row in rows)
     response = io.BytesIO((data + ("data: [DONE]\n\n" if end else "")).encode())
@@ -45,6 +45,7 @@ class Standalone(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.enterContext(patch.object(evidence, "ROOT", self.root))
+        self.enterContext(redirect_stderr(io.StringIO()))
         self.output = io.StringIO()
         self.enterContext(redirect_stdout(self.output))
 
@@ -263,6 +264,7 @@ class Standalone(unittest.TestCase):
         model = dict(inventory()["ollama"], context_limit=65536)
         with patch.object(desktop, "service", return_value=service), \
              patch.object(desktop, "snapshot", return_value={}), \
+             patch.object(monitor, "Journal") as journal, redirect_stderr(io.StringIO()) as progress, \
              patch.object(llama, "inventory", return_value={}) as scan, \
              patch.object(llama.ollama, "inventory", return_value=model):
             report = preflight("llama.cpp", context=98304)
@@ -270,8 +272,58 @@ class Standalone(unittest.TestCase):
             scan.assert_not_called()
             report = preflight("llama.cpp", context=65536)
             self.assertEqual(report["inventory_blockers"], [])
+            journal.return_value.poll.assert_called_once()
+            self.assertIn("SHA-256", progress.getvalue())
             self.assertEqual(scan.call_args.args[1]["context"], 65536)
             self.assertEqual(report["llama.cpp"]["requested_context"], 65536)
+
+    def test_old_igpu_timeout_blocks_before_hashing_or_worker_launch(self):
+        service = dict(inventory()["service"], verified_listener=True)
+        model = dict(inventory()["ollama"], context_limit=65536, digest=profile.DIGEST)
+        row = {"_BOOT_ID": "boot", "__MONOTONIC_TIMESTAMP": 8259100, "__CURSOR": "first",
+               "_TRANSPORT": "kernel", "PRIORITY": "4",
+               "MESSAGE": "amdgpu 0000:0e:00.0: [drm] REG_WAIT timeout - optc31_disable_crtc"}
+        with patch.object(desktop, "service", return_value=service), \
+             patch.object(desktop, "snapshot", return_value=inventory()["desktop"]), \
+             patch.object(desktop, "command", return_value="fixture"), \
+             patch.object(monitor, "boot_id", return_value="boot"), \
+             patch.object(monitor.time, "monotonic", return_value=1318), \
+             patch("subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(row), stderr="")), \
+             patch.object(llama.ollama, "inventory", return_value=model), \
+             patch.object(llama, "inventory") as scan, patch.object(smoke, "Watchdog") as watcher, \
+             patch.object(llama, "Server") as server:
+            report = preflight("llama.cpp", context=16384)
+            self.assertIn("8.259s since boot", report["inventory_blockers"][0])
+            self.assertIn("skipped", report["llama.cpp"])
+            self.assertEqual(smoke.run(lambda: report, "llama.cpp"), 1)
+            scan.assert_not_called()
+            watcher.assert_not_called()
+            server.assert_not_called()
+        result = json.loads((evidence.runs()[0] / "result.json").read_text())
+        self.assertIn("REG_WAIT", result["reason"])
+        self.assertEqual(result["diagnostics"][0]["message"], row["MESSAGE"])
+        self.assertEqual(result["release"], "not requested")
+
+    def test_journal_screen_fails_closed_on_timeout(self):
+        blockers = []
+        with patch.object(monitor, "Journal") as journal:
+            journal.return_value.poll.side_effect = subprocess.TimeoutExpired("journalctl", 8)
+            self.assertEqual(monitor.screen_journal(blockers), [])
+        self.assertIn("Cannot verify current boot journal", blockers[0])
+
+    def test_watchdog_must_independently_confirm_boot_advisory(self):
+        watcher = Mock()
+        watcher.next.return_value = packet(200)
+        report = {"journal_advisories": [{"advisory": "display", "monotonic": 7.757}]}
+        result = {"engine": "llama.cpp", "diagnostics": [], "samples": 0, "min": {}, "max": {}}
+        with patch.object(smoke, "standalone") as launch, patch.object(llama, "verify_files"):
+            with self.assertRaisesRegex(RuntimeError, "disagree"):
+                smoke.supervise({"engine": "llama.cpp"}, Mock(), result, watcher, report)
+            launch.assert_not_called()
+            watcher.next.return_value["events"] = report["journal_advisories"]
+            report["llama.cpp"] = {}
+            smoke.supervise({"engine": "llama.cpp"}, Mock(), result, watcher, report)
+            launch.assert_called_once()
 
     def test_allocation_slot_and_budget(self):
         server = llama.Server(SimpleNamespace(path=self.root), profile.llama_preview(context=8192))
@@ -295,7 +347,7 @@ class Standalone(unittest.TestCase):
         with self.assertRaises(ValueError):
             chat.llama_metrics(dict(usage, prompt_tokens=7681), timings, 8192)
 
-    def simulate(self, failure=None, repeat=False, context=None):
+    def simulate(self, failure=None, repeat=False, context=None, long_input=False):
         report = inventory()
         report["ollama"]["digest"] = profile.DIGEST
         with patch.object(profile, "MODEL_STORE", self.root):
@@ -315,6 +367,8 @@ class Standalone(unittest.TestCase):
 
         def observe(record):
             nonlocal tick
+            if long_input:
+                time.sleep(0.001)
             tick += 1
             row = packet(time.monotonic() + tick)
             if tick == 2:
@@ -351,6 +405,9 @@ class Standalone(unittest.TestCase):
             process.wait.side_effect = [subprocess.TimeoutExpired("test", 3), -9]
             process.returncode = -9
         with patch.object(monitor, "Journal"), patch.object(monitor, "boot_id", return_value="boot"), \
+             patch.object(desktop, "storage_reads", side_effect=[100, 500]), \
+             patch.object(desktop, "worker_readings", return_value={"storage_read_bytes": 60,
+                          "rss_bytes": 2048, "gpu_busy_pct": 45}), \
              patch.object(desktop, "command", return_value="fixture"), \
              patch("llmbench.__main__.preflight", return_value=report), \
              patch.object(smoke, "llama_preview", side_effect=lambda weights, **kw:
@@ -368,7 +425,24 @@ class Standalone(unittest.TestCase):
                     "status": "passed", "release": "verified", "load_observed": True,
                     "response": {"correct": True},
                 })
-            if repeat:
+            if long_input:
+                proposal = profile.workload_preview(context)
+                target = proposal["target_prompt_tokens"]
+                prompt, expected, _ = workload.fixture(proposal, target // 32)
+                if failure == "wrong":
+                    expected[3]["team"] = "wrong"
+                def response(data):
+                    reply = io.BytesIO(json.dumps(data).encode())
+                    reply.status = 200
+                    return reply
+                conn.return_value.getresponse.side_effect = [
+                    response({"prompt": "formatted " + prompt}),
+                    response({"tokens": [10] * target}),
+                    stream(delta={"content": json.dumps(expected)}, generated=604,
+                           prompt=target - int(failure == "mismatch")),
+                ]
+                args = ["workload", "--engine", "llama.cpp", "--run-once"]
+            elif repeat:
                 conn.return_value.getresponse.side_effect = [
                     stream(), stream(delta={"content": "41" if failure == "wrong" else "42"},
                                      end=failure != "partial"), stream(delta={"content": "63"})]
@@ -389,7 +463,14 @@ class Standalone(unittest.TestCase):
                     })
                 self.assertEqual(main(args), int(bool(failure)))
         self.assertEqual(popen.call_count, int(failure != "build"))
-        if repeat:
+        if long_input:
+            calls = conn.return_value.request.call_args_list
+            self.assertEqual([call.args[1] for call in calls],
+                             ["/apply-template", "/tokenize", "/v1/chat/completions"])
+            body = json.loads(calls[-1].args[2])
+            self.assertEqual(body["messages"][0]["content"], prompt)
+            self.assertEqual(body["max_tokens"], 1024)
+        elif repeat:
             expected = {"wrong": 2, "partial": 2, "between": 1, None: 3}
             self.assertEqual(conn.return_value.request.call_count, expected[failure])
         else:
@@ -400,6 +481,46 @@ class Standalone(unittest.TestCase):
             process.kill.assert_called_once()
         path = evidence.runs()[-1]
         return json.loads((path / "result.json").read_text())
+
+    def test_workload_sequence_uses_distinct_prerequisites_and_one_chat(self):
+        self.simulate(context=8192)
+        anchor = self.simulate(context=16384)
+        previous = None
+        for size in profile.WORKLOAD_CONTEXTS:
+            result = self.simulate(context=size, long_input=True)
+            self.assertEqual(result["prior_allocation"], anchor["run_id"])
+            self.assertEqual(result["prior_workload"], previous)
+            self.assertEqual(result["response"]["records_correct"], 12)
+            self.assertEqual(result["response"]["prompt_tokens"], size * 3 // 4)
+            self.assertEqual(result["release"], "verified")
+            self.assertEqual(result["worker_samples"]["chat"]["max"]["gpu_busy_pct"], 45)
+            self.assertEqual(result["preflight_read_bytes"], 400)
+            fixture = json.loads((evidence.runs()[-1] / "workload.json").read_text())
+            self.assertEqual(fixture["prompt_sha256"], result["input"]["prompt_sha256"])
+            previous = result["run_id"]
+        self.assertIn("12/12 records correct", self.output.getvalue())
+
+    def test_workload_cannot_skip_or_scale_after_bad_retrieval_or_count(self):
+        self.simulate(context=8192)
+        args = ["workload", "--engine", "llama.cpp", "--run-once", "--context"]
+        with patch.object(profile, "MODEL_STORE", self.root), patch("llmbench.__main__.preflight") as inspect:
+            with self.assertRaises(SystemExit):
+                main([*args, "16384"])
+            inspect.assert_not_called()
+        self.simulate(context=16384)
+        self.simulate(context=16384, long_input=True)
+        for failure in ("wrong", "mismatch"):
+            result = self.simulate(failure, context=16384, long_input=True)
+            self.assertEqual(result["release"], "verified")
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["response"]["records_correct"], 11 if failure == "wrong" else 12)
+            with patch.object(profile, "MODEL_STORE", self.root), patch("llmbench.__main__.preflight") as inspect:
+                for size in ("32768", "65536"):
+                    with self.assertRaises(SystemExit):
+                        main([*args, size])
+                with self.assertRaises(SystemExit):
+                    main(["smoke", *args[1:], "32768"])
+                inspect.assert_not_called()
 
     def test_allocation_one_request_and_release(self):
         result = self.simulate(context=8192)

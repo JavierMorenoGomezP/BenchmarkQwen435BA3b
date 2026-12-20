@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from . import ollama
+from . import ollama, workload
 from .profile import CONTEXT, DIGEST, MODEL, OUTPUT, REQUEST_SECONDS
 
 
@@ -75,11 +75,11 @@ def receive(response, plan, stats, start):
     raise RuntimeError("Too many stream chunks")
 
 
-def llama_metrics(usage, timings, context=CONTEXT):
+def llama_metrics(usage, timings, context=CONTEXT, budget=OUTPUT):
     prompt = usage.get("prompt_tokens")
     generated = usage.get("completion_tokens")
-    if (type(prompt) is not int or not 0 < prompt <= context - OUTPUT
-            or type(generated) is not int or not 0 < generated <= OUTPUT):
+    if (type(prompt) is not int or not 0 < prompt <= context - budget
+            or type(generated) is not int or not 0 < generated <= budget):
         raise ValueError("Invalid llama.cpp token counts")
     data = {"prompt_tokens": prompt, "generation_tokens": generated}
     for key, label in (("prompt", "prompt"), ("predicted", "generation")):
@@ -120,8 +120,15 @@ def receive_llama(response, plan, stats, start):
         if payload == b"[DONE]":
             if not stats["done_reason"]:
                 raise ValueError("Missing finish reason")
-            stats["correct"] = stats["answer"].strip() == plan["expected_text"]
-            stats.update(llama_metrics(usage, timings, plan.get("context", CONTEXT)))
+            stats.update(llama_metrics(usage, timings, plan.get("context", CONTEXT),
+                                       plan["body"].get("max_tokens", OUTPUT)))
+            if plan.get("experiment") == "workload":
+                stats.update(workload.score(stats["answer"], plan["expected"]))
+                stats["occupancy_verified"] = (
+                    stats["prompt_tokens"] == stats["evaluated_prompt_tokens"] == plan["prompt_tokens"]
+                    and stats["cached_tokens"] in (None, 0))
+            else:
+                stats["correct"] = stats["answer"].strip() == plan["expected_text"]
             return
         chunk = json.loads(payload, parse_constant=ollama.reject_constant)
         if chunk.get("error") or chunk.get("model") != plan["body"]["model"]:

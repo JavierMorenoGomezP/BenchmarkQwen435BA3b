@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -11,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from . import desktop, monitor
+from . import console, desktop, monitor
 
 ROOT = Path(".local")
 RESOLUTION_SECONDS = 60
@@ -37,22 +38,47 @@ def save(path, data):
     sync_dir(path.parent)
 
 
+def output_dir(name):
+    directory = ROOT / name
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.is_symlink():
+        raise OSError(f"Refusing a linked output directory: {directory}")
+    sync_dir(ROOT)
+    return directory
+
+
 def runs():
-    return sorted(ROOT.glob("smoke-*"), key=lambda path: path.name)
+    # Keep older or partially migrated attempts visible to review and safety checks.
+    history = [*ROOT.glob("smoke-*"), *(ROOT / "smoke").glob("smoke-*")]
+    return sorted(history, key=lambda path: path.name)
 
 
-def passing_smoke(plan):
+def passing_smoke(plan, *, scaling=False):
     """Find matching evidence for the next manual test under the run lock."""
     repeat = plan.get("experiment") == "repeatability"
-    allocation = plan.get("experiment") == "allocation"
+    workload = plan.get("experiment") == "workload"
+    allocation = plan.get("experiment") == "allocation" or workload
     expected = {**plan, "offline": False}
+    latest = True
     for path in reversed(runs()):
         result = json.loads((path / "result.json").read_text())
         if allocation and result.get("requested_context") != plan["context"]:
             continue
+        if scaling and latest and (result.get("status") != "passed" or result.get("release") != "verified"):
+            raise RuntimeError(f"Review {path.name}. Latest attempt at {plan['context']} tokens failed")
+        latest = False
+        if (result.get("experiment") == "workload") != workload:
+            continue
         if (result.get("status") == "passed" and result.get("release") == "verified"
                 and result.get("load_observed") and (result.get("response") or {}).get("correct")):
             manifest = json.loads((path / "manifest.json").read_text())
+            if workload:
+                answer = result["response"]
+                if (answer.get("occupancy_verified") is not True
+                        or answer.get("records_correct") != plan["target_records"]
+                        or abs(answer.get("prompt_tokens", 0) - plan["target_prompt_tokens"])
+                        > plan["tolerance_tokens"]):
+                    raise RuntimeError(f"Unverified workload evidence in {path.name}")
             if repeat:
                 answers = result.get("responses", [])
                 if (len(answers) != 3 or not all(a.get("correct") for a in answers)
@@ -67,14 +93,14 @@ def passing_smoke(plan):
     if repeat:
         raise RuntimeError("No matching verified 4K repeatability pass for allocation test")
     if allocation:
-        raise RuntimeError(f"Missing verified {plan['context']}-token allocation. Stop before scaling")
+        raise RuntimeError(f"Missing verified {plan['context']}-token {plan['experiment']}. Stop before scaling")
     raise RuntimeError("No matching verified cold smoke pass for repeatability")
 
 
 @contextmanager
 def locked(*, review=False):
-    ROOT.mkdir(exist_ok=True)
-    with (ROOT / "smoke.lock").open("a") as lock:
+    directory = output_dir("smoke")
+    with (directory / "smoke.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -89,10 +115,10 @@ def locked(*, review=False):
 class Record:
     def __init__(self, plan):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-        self.path = ROOT / f"smoke-{stamp}-{uuid4().hex[:8]}"
+        self.path = output_dir("smoke") / f"smoke-{stamp}-{uuid4().hex[:8]}"
         self.path.mkdir(mode=0o700)
-        sync_dir(ROOT)
-        print(f"Evidence: {self.path}", flush=True)
+        sync_dir(self.path.parent)
+        print(f"Saving evidence in {self.path}", file=sys.stderr, flush=True)
         sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in sorted(Path(__file__).parent.glob("*.py"))}
         save(self.path / "manifest.json", {
@@ -113,17 +139,21 @@ class Record:
             sync_dir(self.path)
 
 
-def review():
+def review(*, as_json=False):
     history = runs()
     if not history:
         print("No smoke attempts recorded.")
         return 1
     path = history[-1]
-    print(path)
     result = path / "result.json"
     if result.exists():
-        print(result.read_text())
-        return int(json.loads(result.read_text())["status"] != "passed")
+        data = json.loads(result.read_text())
+        if as_json:
+            print(json.dumps(data, indent=2))
+        else:
+            console.result(data, path)
+        return int(data["status"] != "passed")
+    print(path)
     print("Incomplete attempt. Check for an active benchmark or an interruption. Release unknown.")
     manifest = path / "manifest.json"
     if manifest.exists() and json.loads(manifest.read_text())["boot"] != monitor.boot_id():
@@ -131,7 +161,10 @@ def review():
     timeline = path / "events.jsonl"
     if timeline.exists():
         for line in timeline.read_text(errors="replace").splitlines()[-3:]:
-            print(line)
+            try:
+                print("  " + console.clean(json.loads(line)["event"]))
+            except (ValueError, KeyError, TypeError):
+                print("  Incomplete event")
     return 1
 
 
@@ -187,6 +220,8 @@ def _resolve_unverified():
         journal.poll(events)
         if any(event["fatal"] for event in events):
             return "Journal fault during recovery review."
+        if stable_since is None and [e for e in events if e.get("advisory")] != result.get("journal_advisories", []):
+            return "Recovery journal differs from the original boot screen."
         if monitor.ollama.models("/api/ps"):
             return "Model is still loaded; cleanup is unresolved."
         try:

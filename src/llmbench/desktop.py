@@ -1,8 +1,10 @@
 """Read-only desktop discovery and resource sampling."""
 
+import os
 import platform
 import re
 import shlex
+import stat
 import subprocess
 from operator import ge, le
 from pathlib import Path
@@ -116,9 +118,40 @@ def gpu(pci, labels, *, inventory=True):
     return data
 
 
+def resume_for_sensors(pci):
+    """A suspended AMDGPU returns EBUSY for hwmon. Open only its own DRM render node."""
+    root = SYS / "bus/pci/devices" / pci
+    if read(root / "power/runtime_status") != "suspended":
+        return None
+    nodes = list((root / "drm").glob("renderD[0-9]*"))
+    if (len(nodes) != 1 or read(root / "vendor") != "0x1002" or read(root / "device") != "0x744c"
+            or (root / "driver").resolve().name != "amdgpu"):
+        raise OSError("Cannot identify the suspended RX 7900 XTX render device")
+    node = nodes[0]
+    device = Path("/dev/dri") / node.name
+    info = device.lstat()
+    if (not stat.S_ISCHR(info.st_mode)
+            or read(node / "dev") != f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"):
+        raise OSError("Unexpected DRM render device")
+    # Opening wakes the card. Even a persistent descriptor does not prevent autosuspend.
+    os.close(os.open(device, os.O_RDONLY | os.O_NOFOLLOW))
+    return node.name
+
+
 def sample(blockers, warnings, caps, *, inventory=False, strict=True):
     mem = memory()
-    dedicated = gpu("0000:03:00.0", ("edge", "junction", "mem"), inventory=inventory)
+    pci = "0000:03:00.0"
+    resumed = None
+    if strict and not blockers:
+        try:
+            resumed = resume_for_sensors(pci)
+        except OSError as error:
+            blockers.append(f"Cannot wake suspended dedicated GPU for telemetry: {error}")
+    dedicated = gpu(pci, ("edge", "junction", "mem"), inventory=inventory)
+    if resumed:
+        dedicated["resumed_for_sensors"] = resumed
+        if dedicated["runtime_status"] != "active":
+            blockers.append("Dedicated GPU did not resume for telemetry")
     integrated = gpu("0000:0e:00.0", ("edge",), inventory=inventory)
     sensors = [path for hw in (SYS / "class/hwmon").glob("hwmon*")
                if read(hw / "name") in ("k10temp", "zenpower") for path in hw.glob("temp*_input")]
@@ -199,3 +232,21 @@ def snapshot(blockers, warnings, *, strict=False):
     return {**data, "kernel": platform.release(), "cpu": cpu[1] if cpu else None,
             "bios": read(SYS / "class/dmi/id/bios_version"),
             "journal_entry_visible": journals}
+
+
+def storage_reads(pid):
+    """Linux task I/O accounting, distinct from logical file bytes read from cache."""
+    match = re.search(r"^read_bytes:\s*(\d+)$", read(PROC / str(pid) / "io") or "", re.M)
+    return int(match[1]) if match else None
+
+
+def worker_readings(pid):
+    """Extra observations for the owned worker. Never replace watchdog measurements."""
+    status = read(PROC / str(pid) / "status") or ""
+    fields = re.findall(r"^(VmRSS|RssAnon|RssFile|VmSwap):\s+(\d+) kB$", status, re.M)
+    values = {k: int(v) * 1024 for k, v in fields}
+    gpu = SYS / "bus/pci/devices/0000:03:00.0"
+    return {"rss_bytes": values.get("VmRSS"), "anonymous_bytes": values.get("RssAnon"),
+            "file_backed_bytes": values.get("RssFile"), "swap_bytes": values.get("VmSwap"),
+            "storage_read_bytes": storage_reads(pid), "gpu_busy_pct": number(gpu / "gpu_busy_percent"),
+            "vram_used_bytes": number(gpu / "mem_info_vram_used")}

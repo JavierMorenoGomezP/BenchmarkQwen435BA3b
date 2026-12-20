@@ -3,12 +3,14 @@
 import json
 import multiprocessing
 import os
+import sys
+import threading
 import time
 
-from . import desktop, evidence, llama, monitor
+from . import console, desktop, evidence, llama, monitor, workload
 from .chat import Chat
 from .profile import (ALLOCATION_CONTEXTS, CONTEXT, DIGEST, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
-                      llama_preview, repeat_preview, smoke_preview)
+                      WORKLOAD_CONTEXTS, llama_preview, repeat_preview, smoke_preview, workload_preview)
 
 
 def validate(report):
@@ -144,19 +146,81 @@ class Watchdog:
             self.process.join(1)
 
 
+def worker_sample(server, record, result, phase, *, force=False):
+    if result.get("experiment") != "workload":
+        return
+    now = time.monotonic()
+    summary = result.setdefault("worker_samples", {}).setdefault(phase, {"count": 0, "max": {}})
+    if not force and now - summary.get("last_s", -1) < 0.25:
+        return
+    values = desktop.worker_readings(server.process.pid)
+    if not summary["count"]:
+        summary["initial_read_bytes"] = values["storage_read_bytes"]
+    summary.update(count=summary["count"] + 1, last_s=now)
+    for key, value in values.items():
+        if value is not None:
+            summary["max"][key] = max(summary["max"].get(key, value), value)
+    record.event("worker_sample", phase=phase, monotonic=now, **values)
+
+
+def prepare_workload(plan, record, result, watcher, server):
+    print(f"Sizing the incident log for {plan['target_prompt_tokens']:,} input tokens.",
+          file=sys.stderr, flush=True)
+    started = time.monotonic()
+    deadline = started + plan["sizing_seconds"]
+    prepared = {}
+    errors = []
+
+    def size():
+        try:
+            prepared.update(workload.prepare(plan, server.count_tokens))
+        except Exception as exc:
+            errors.append(exc)
+
+    # Formatting uses only the owned socket. Keep servicing the independent
+    # watchdog while the worker tokenizes, even at the largest window.
+    thread = threading.Thread(target=size, daemon=True)
+    thread.start()
+    ready = None
+    while time.monotonic() < deadline:
+        if not thread.is_alive() and ready is None:
+            if errors:
+                raise errors[0]
+            ready = time.monotonic()
+            evidence.save(record.path / "workload.json", prepared)
+            result["input"] = {key: value for key, value in prepared.items() if key not in ("body", "expected")}
+            result["input"]["sizing_s"] = ready - started
+            record.event("prompt_sized", **result["input"])
+        packet = watcher.next(record)
+        if packet is None:
+            continue
+        observe(result, packet)
+        if packet["warnings"]:
+            raise RuntimeError("Resource warning during prompt sizing")
+        if ready is not None and packet["monotonic"] >= ready:
+            if not server.idle() or server.placement() != result["model"]:
+                raise RuntimeError("Worker changed during prompt sizing")
+            print(f"Input   {prepared['prompt_tokens']:,} tokens  |  {prepared['rounds'][-1]['records']:,} "
+                  "incidents  |  12 requested", file=sys.stderr, flush=True)
+            return {**plan, **prepared, "case": "incident handoff"}
+    raise TimeoutError("Prompt sizing deadline exceeded")
+
+
 def request(plan, record, result, watcher, server=None):
     client = Chat(plan, watcher.port, server)
     result["release"] = "unverified"
     result["response"] = None
     case = plan.get("case", "cold")
     record.event("request_started", case=case)
-    print(f"Sending {case} request. Ctrl+C cancels the client.", flush=True)
+    print(f"Sending {case} request. Ctrl+C cancels the client.", file=sys.stderr, flush=True)
     deadline = time.monotonic() + min(REQUEST_SECONDS, plan["timeout_seconds"])
     try:
+        worker_sample(server, record, result, "chat")
         client.thread.start()
         while client.thread.is_alive():
             if server:
                 server.check()
+                worker_sample(server, record, result, "chat")
             if time.monotonic() >= deadline:
                 raise TimeoutError("Request deadline exceeded")
             packet = watcher.next(record)
@@ -170,6 +234,7 @@ def request(plan, record, result, watcher, server=None):
             if "cases" in plan:
                 result["responses"].append({"case": case, **client.stats, "error": client.error})
             record.event("request_ended", case=case, response=client.stats, error=client.error)
+            worker_sample(server, record, result, "chat", force=True)
     if client.error:
         raise RuntimeError(client.error)
     if time.monotonic() >= deadline:
@@ -177,7 +242,7 @@ def request(plan, record, result, watcher, server=None):
 
 
 def verify_release(record, result, watcher):
-    print("Checking release and memory recovery.", flush=True)
+    print("Checking release and memory recovery.", file=sys.stderr, flush=True)
     ended = time.monotonic()
     clean_since = None
     empty_seen = False
@@ -239,7 +304,7 @@ def standalone_requests(plan, record, result, watcher, server):
         # Preserve normal cleanup for a completed but incorrect answer. The
         # outer scorer will fail the run after release, with no further calls.
         try:
-            check_answer(response)
+            check_answer(response, plan["body"]["max_tokens"] if "body" in plan else OUTPUT)
         except RuntimeError:
             break
 
@@ -248,11 +313,13 @@ def standalone(plan, record, result, watcher):
     server = llama.Server(record, plan)
     result["release"] = "unverified"
     try:
+        print("Loading the model in the private llama.cpp worker.", file=sys.stderr, flush=True)
         server.start()
         deadline = server.start_time + plan["load_timeout_seconds"]
         ready = None
         while time.monotonic() < deadline:
             server.check()
+            worker_sample(server, record, result, "load")
             packet = watcher.next(record)
             if packet is None:
                 continue
@@ -274,6 +341,8 @@ def standalone(plan, record, result, watcher):
             break
         else:
             raise TimeoutError("llama.cpp loading deadline exceeded")
+        if plan.get("experiment") == "workload":
+            plan = prepare_workload(plan, record, result, watcher, server)
         standalone_requests(plan, record, result, watcher, server)
     finally:
         server.stop()
@@ -287,6 +356,9 @@ def supervise(plan, record, result, watcher, report):
     while packet is None:
         packet = watcher.next(record)
     observe(result, packet)
+    notes = [event for event in packet.get("events", []) if event.get("advisory")]
+    if notes != report.get("journal_advisories", []):
+        raise RuntimeError("Preflight and watchdog disagree on the boot journal")
     if packet["model"] or any(w.endswith(" warning") for w in packet["warnings"]):
         raise RuntimeError("Loaded model or resource warning before dispatch")
     if plan.get("engine") == "llama.cpp":
@@ -297,12 +369,16 @@ def supervise(plan, record, result, watcher, report):
         verify_release(record, result, watcher)
 
 
-def check_answer(response):
+def check_answer(response, budget=OUTPUT):
     if response["reasoning_seen"]:
         raise RuntimeError("Reasoning despite think=false")
-    if response["done_reason"] != "stop" or not 0 < response["generation_tokens"] < OUTPUT:
+    if response["done_reason"] != "stop" or not 0 < response["generation_tokens"] < budget:
         raise RuntimeError("Incomplete answer or invalid generation count")
+    if response.get("occupancy_verified") is False:
+        raise RuntimeError("Rendered and evaluated token counts differ or cache reuse detected")
     if not response["correct"]:
+        if "records_correct" in response:
+            raise RuntimeError("Incident handoff did not match the requested records")
         raise RuntimeError("Incorrect or empty visible answer")
 
 
@@ -316,11 +392,26 @@ def allocation_plan(context, prior_repeat):
             plan["prior_allocation"] = previous
         if size == context:
             return plan
-        previous = evidence.passing_smoke(plan)
+        previous = evidence.passing_smoke(plan, scaling=True)
     raise ValueError("Unsupported allocation size")
 
 
-def run(preflight, engine="ollama", weights="installed", *, repeat=False, context=CONTEXT):
+def workload_plan(context, prior_repeat):
+    anchor = evidence.passing_smoke(allocation_plan(WORKLOAD_CONTEXTS[0], prior_repeat))
+    previous = None
+    for size in WORKLOAD_CONTEXTS:
+        plan = workload_preview(size)
+        plan.update(prior_allocation=anchor, prior_workload=previous)
+        if size == context:
+            return plan
+        previous = evidence.passing_smoke(plan, scaling=True)
+    raise ValueError("Unsupported workload size")
+
+
+def run(preflight, engine="ollama", weights="installed", *, repeat=False, context=CONTEXT,
+        as_json=False, long_input=False):
+    if long_input and context not in WORKLOAD_CONTEXTS:
+        raise RuntimeError("Unsupported workload window")
     if context != CONTEXT and (context not in ALLOCATION_CONTEXTS or repeat or engine != "llama.cpp"
                                or weights != "installed"):
         raise RuntimeError("Unsupported allocation test")
@@ -334,7 +425,7 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
             plan["prior_smoke"] = prior
             if context in ALLOCATION_CONTEXTS:
                 prior = evidence.passing_smoke(plan)
-                plan = allocation_plan(context, prior)
+                plan = workload_plan(context, prior) if long_input else allocation_plan(context, prior)
         plan["offline"] = False
         record = evidence.Record(plan)
         result = {"run_id": record.path.name, "engine": engine, "status": "failed", "load_observed": False,
@@ -346,13 +437,24 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
         if repeat:
             result.update(experiment="repeatability", prior_smoke=prior)
         if context in ALLOCATION_CONTEXTS:
-            result.update(experiment="allocation", prior_repeat=prior, requested_context=context)
+            result.update(experiment=plan["experiment"], prior_repeat=prior, requested_context=context)
+            if long_input:
+                result.update(prior_workload=plan["prior_workload"], target_prompt_tokens=plan["target_prompt_tokens"])
             if "prior_allocation" in plan:
                 result["prior_allocation"] = plan["prior_allocation"]
         started = time.monotonic()
         try:
+            reads = desktop.storage_reads("self") if long_input else None
             report = preflight()
+            if long_input:
+                after = desktop.storage_reads("self")
+                result["preflight_s"] = time.monotonic() - started
+                result["preflight_read_bytes"] = after - reads if reads is not None and after is not None else None
             evidence.save(record.path / "inventory.json", report)
+            result["diagnostics"].extend(report.get("journal_faults", []))
+            if report.get("journal_advisories"):
+                result["journal_advisories"] = report["journal_advisories"]
+                console.advisories(result["journal_advisories"], file=sys.stderr)
             if engine == "llama.cpp" and "llama.cpp" not in report:
                 raise RuntimeError("Missing standalone preflight")
             validate(report)
@@ -360,7 +462,7 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
                 raise RuntimeError("Wrong allocation preflight")
             watcher = Watchdog(initial_caps(report["desktop"]))
             supervise(plan, record, result, watcher, report)
-            check_answer(result["response"])
+            check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT)
             if repeat and len(result["responses"]) != 3:
                 raise RuntimeError("Incomplete repeatability sequence")
             result["status"] = "passed"
@@ -384,5 +486,8 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
                 except Exception as error:
                     result["journal_error"] = str(error)
             evidence.save(record.path / "result.json", result)
-        print(json.dumps(result, indent=2))
+        if as_json:
+            print(json.dumps(result, indent=2))
+        else:
+            console.result(result, record.path, reviewing=False)
         return int(result["status"] != "passed")

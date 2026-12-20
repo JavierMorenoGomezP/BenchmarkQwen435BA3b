@@ -23,6 +23,9 @@ FAULT = re.compile(
     r"runner process has terminated|level=ERROR", re.I)
 DETAIL = re.compile(r"offload|layer.*GPU|ROCm|Vulkan|library=|flash.att|KV cache|buffer size|"
                     r"model weights|lazy read|warning|error|failed|amdgpu|runner started", re.I)
+IGPU_INIT = re.compile(r"\[drm\] Initialized amdgpu 3\.64\.0 for 0000:0e:00\.0 on minor \d+")
+IGPU_DISPLAY = ("amdgpu 0000:0e:00.0: [drm] REG_WAIT timeout 1us * 100000 tries "
+                "- optc31_disable_crtc line:145")
 
 
 def boot_id():
@@ -47,6 +50,9 @@ class Journal:
         if proc.stderr.strip():
             raise RuntimeError("Journal coverage uncertain")
         last = self.cursor
+        initialized = None
+        display_warning = None
+        faults = 0
         for line in proc.stdout.splitlines():
             row = json.loads(line)
             if row["_BOOT_ID"] != self.boot:
@@ -57,13 +63,46 @@ class Journal:
             if not kernel and stamp < self.start - 120:
                 continue
             message = str(row.get("MESSAGE", ""))
+            if kernel and IGPU_INIT.fullmatch(message):
+                initialized = stamp
             fatal = bool(FAULT.search(message)) or (kernel and int(row.get("PRIORITY", 7)) <= 2)
             if fatal or (stamp >= self.start and DETAIL.search(message)):
                 events.append({"monotonic": stamp, "source": "kernel" if kernel else row.get("_COMM"),
                                "message": message[:1200], "fatal": fatal})
+                faults += int(fatal)
+                # Only the isolated, historical display warning observed just after
+                # Raphael initialization. Never reclassify a live or repeated event.
+                if (self.cursor is None and kernel and row.get("PRIORITY") == "4"
+                        and message == IGPU_DISPLAY and initialized is not None
+                        and 0 <= stamp - initialized <= 0.5 and 0 < stamp <= 15
+                        and self.start - stamp >= 120):
+                    display_warning = events[-1]
+                    display_warning.update(priority=4, igpu_initialized_s=initialized)
         if not last:
             raise RuntimeError("No current boot journal cursor")
+        if display_warning and faults == 1:
+            display_warning.update(fatal=False, advisory="integrated GPU display initialization")
         self.cursor = last
+
+
+def screen_journal(blockers, advisories=None):
+    """Run the same journal screen before file hashing, without sharing a cursor."""
+    events = []
+    try:
+        Journal().poll(events)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        blockers.append(f"Cannot verify current boot journal ({type(error).__name__})")
+        return []
+    if advisories is not None:
+        advisories.extend(event for event in events if event.get("advisory"))
+    faults = [event for event in events if event["fatal"]]
+    if faults:
+        latest = faults[-1]
+        blockers.append(f"Journal fault before loading at {latest['monotonic']:.3f}s since boot "
+                        f"({latest['source']}): {latest['message']}")
+        if len(faults) > 1:
+            blockers.append(f"{len(faults)} journal faults. See the report for earlier events")
+    return faults
 
 
 def placement():

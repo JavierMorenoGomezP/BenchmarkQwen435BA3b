@@ -17,7 +17,9 @@ On the target Ubuntu desktop, collect one inventory with the system Ollama servi
 PYTHONPATH=src timeout 45s python3 -B -m llmbench preflight
 ```
 
-Preflight checks the service and loopback listener, then reads only `/api/version`, `/api/tags`, `/api/show` and `/api/ps` at `127.0.0.1:11434`. It checks the pinned build and proposed thinking control, samples local resources and checks journal visibility. It prints JSON and saves a unique `.local/preflight-<id>.json`. Null or absent measurements are unknown. Check `settings_source` before interpreting configured defaults.
+Preflight checks the service and loopback listener, then reads only `/api/version`, `/api/tags`, `/api/show` and `/api/ps` at `127.0.0.1:11434`. It checks the pinned build and proposed thinking control, samples local resources and checks journal visibility. It prints a short summary and saves a complete `.local/preflight/preflight-<id>.json`. Null or absent measurements are unknown. Check `settings_source` before interpreting configured defaults.
+
+Use `--json` with preflight, smoke, live repeat or review for the full report on standard output. Progress goes to standard error. Dry runs still print the full offline plan.
 
 Exit status 0 means the inventory checks passed. A nonzero status calls for review of the blockers or command error. Both commands keep inference disabled. The dry run only prints the proposed request and expected answer.
 
@@ -37,7 +39,11 @@ PYTHONPATH=src python3 -B -m llmbench dry-run --engine llama.cpp --weights insta
 PYTHONPATH=src python3 -B -m llmbench preflight --engine llama.cpp --weights installed
 ```
 
-Preflight verifies the Ollama tag against the Phase 0 manifest digest. It separately reads the 36.08 GB model layer in full to check its SHA-256, verifies the server and HIP backend, lists devices, checks Ollama residency and samples the desktop. It may take minutes depending on storage. Check for empty `inventory_blockers` and `warnings` lists and zero loaded models. Stop on any issue. Preflight always reports `live_enabled: false`.
+Preflight verifies the Ollama tag against the Phase 0 manifest digest and screens the current boot journal before file verification. A journal blocker skips the expensive model scan. A clean screen allows the runtime and HIP backend checks and a full SHA-256 read of the 36.08 GB model layer. Disk activity during this step is expected and can last several minutes. The worker starts only in a live run after the watchdog repeats the journal check. Check for empty `inventory_blockers` and `warnings` lists and zero loaded models. Stop on any issue. Preflight always reports `live_enabled: false`.
+
+A suspended RX 7900 XTX may hide its sensors. The strict sampler briefly opens its verified render node read-only to wake it and requires fresh measurements. No power settings change. An isolated integrated GPU display warning at boot can appear as a note under the [journal criteria](docs/protocol.md#phase-1-standalone-gguf). Repeated, recent or live timeouts still stop the run.
+
+A kernel fault from earlier in the current boot remains visible to the watchdog. Waiting or using `review --resolve` cannot clear it. A run with `release: "not requested"` and no worker start requires no cleanup. Inspect the reported event and avoid further inference until the blocker is resolved.
 
 ### One manual request
 
@@ -87,12 +93,39 @@ Close other clients and keep the Ollama service idle. Run **one command at a tim
 
 Review the printed result after each command. Continue only on `status: passed`, `release: verified` and the expected `model.context`. Stop on any failure, warning, interruption or unclear cleanup. Press Ctrl+C once to interrupt and let the program finish cleanup. There is no automatic progression or retry. Each run has a 12-minute overall limit.
 
+### Phase 3 · Long-input workload
+
+The [incident handoff test](docs/protocol.md#long-input-workload) measures how well Qwen retrieves exact fields across a large prompt. Each run uses one private llama.cpp worker and one chat. Start with the verified 16K window. Close unrelated applications and other clients, leaving the Ollama service idle. From the project root, preview offline with
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench workload --engine llama.cpp --weights installed --context 16384
+```
+
+For the first live run only, use
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench workload --engine llama.cpp --weights installed --context 16384 --run-once
+```
+
+| Window | Context argument | Target input tokens | Output limit |
+| --- | ---: | ---: | ---: |
+| 16K | 16384 | 12,288 | 1,024 |
+| 32K | 32768 | 24,576 | 1,024 |
+| 64K | 65536 | 49,152 | 1,024 |
+| 96K | 98304 | 73,728 | 1,024 |
+| 128K | 131072 | 98,304 | 1,024 |
+
+Each manual launch reads the model and runtime files once to verify their SHA-256 fingerprints before GPU loading. This benchmark check detects file changes between experiments. Its time is included in Checks and excluded from Load and Answer. The private worker sizes a synthetic incident log, then answers one request for 12 specific records. The terminal reports the actual input and output tokens, retrieval score, throughput and sampled GPU, RAM and disk activity. Each window is a separate manual decision. Inspect the printed outcome before deciding on a larger window. No automatic retry or progression. Interrupt with Ctrl+C once and wait for cleanup. The overall limit is 12 minutes.
+
+The run saves its result before printing the summary. **Review is optional.** Use `PYTHONPATH=src python3 -B -m llmbench review` to redisplay the latest summary or append `--json` for the full saved result. The existing run directory under `.local/smoke/` also includes `workload.json` after sizing, with the exact request, answer key, target positions, sizing counts and prompt hash. Treat the response as untrusted data. Keep these files private.
+
 ### Review
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b
 PYTHONPATH=src python3 -B -m llmbench review
-ls -td .local/smoke-*/
+ls -td .local/smoke/smoke-*/
+ls -t .local/preflight/preflight-*.json
 ```
 
 After reviewing evidence, explicitly resolve an unverified failed run only after the
@@ -104,7 +137,7 @@ leaves the inference marked failed. Skip resolution for an already reviewed run.
 PYTHONPATH=src python3 -B -m llmbench review --resolve
 ```
 
-The review command prints the latest directory and result, or the last events if interrupted. Each run stores the plan, boot and source hashes in `manifest.json`, preflight in `inventory.json`, synchronized observations and request boundaries in `events.jsonl`, and the final outcome in `result.json` when available. A standalone launch also writes `server.log`. `response.correct`, `load_observed`, `release` and `status` answer different questions. A nonzero exit indicates a failed, blocked or incomplete check. Treat output and logs as untrusted local data.
+The review command prints the latest directory and a result summary, or the last event names if interrupted. Each smoke, repeatability or workload run has a directory under `.local/smoke/`. It stores the plan, boot and source hashes in `manifest.json`, preflight in `inventory.json`, synchronized observations and request boundaries in `events.jsonl`, and the final outcome in `result.json` when available. A standalone launch also writes `server.log`. `response.correct`, `load_observed`, `release` and `status` answer different questions. A nonzero exit indicates a failed, blocked or incomplete check. Treat output and logs as untrusted local data.
 
 After a failure, inspect current service and kernel logs. After an unexpected restart, first preserve the run directory and inspect the previous boot and current boot before further work. Journal retention determines what is available.
 
@@ -126,7 +159,9 @@ journalctl -b 0 -u ollama.service -n 100 --no-pager
 | pyproject.toml and src/llmbench/ | One CLI, testable modules and minimal dependencies |
 | configs/ and cases/ | Reusable TOML profiles and versioned synthetic fixtures |
 | tests/ | Offline tests with fake services and sensor readings |
-| .local/ | Ignored database, logs, manifests, diagnostics, exports and private paths |
+| .local/smoke/ | Smoke and repeatability run directories with their own inventories, results and logs, plus the shared run lock |
+| .local/preflight/ | Standalone preflight JSON reports, including blocked checks |
+| .local/references/ | Local reference material |
 | docs/evidence.csv | Small sanitized record of decision-relevant comparisons, including failed boundaries |
 | configs/qwen4.toml and AI-Context.md | Validated default and standalone guidance, published when supported |
 

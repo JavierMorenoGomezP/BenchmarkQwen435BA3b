@@ -1,8 +1,69 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-20 · Phase 3 larger allocations prepared.** Standalone llama.cpp with the installed Q4_K_M weights has completed 5/5 short requests with verified recovery after all three worker launches. The original Ollama configuration remains at 0/3. The largest verified allocation is 8,192 tokens. No daily default or usable long-input limit is established.
+**2026-12-20 · Phase 3 · All five long-input windows passed one retrieval case each through 128K.** Standalone llama.cpp with installed Q4_K_M weights answered 7/7 short requests correctly across five worker launches. Four launches passed all checks through 16K. One earlier 16K launch timed out during recovery and three attempts stopped before launch. The original Ollama configuration remains at 0/3. No daily default or usable long-input limit is established.
+
+## Local evidence
+
+Standalone inventory reports are in `.local/preflight/preflight-<id>.json`. Smoke and repeatability attempts are in `.local/smoke/smoke-<timestamp>-<id>/`, with the run lock at `.local/smoke/smoke.lock`. Each attempt retains its own `inventory.json`. The migration preserved seven run directories and twelve standalone reports. No inference was run.
+
+## Phase 3 · Long-input pilot
+
+The [incident handoff workload](protocol.md#long-input-workload) supports 16K, 32K, 64K, 96K and 128K windows. Target 75% of each slot within one percentage point, then request one ordered JSON array for 12 incidents distributed throughout the input. Require exact answers and matching rendered, reported and evaluated token counts. Keep 1,024 output tokens available and a further 512-token margin. The installed model, 35 GPU layers, q8_0 KV, hardware thresholds and recovery rules are unchanged. Each invocation verifies the files once and uses one fresh worker.
+
+The CLI reports preflight separately and records extra worker RAM, disk and GPU observations about every quarter second while loading and chatting. The full request and key are saved in `workload.json` in the run directory. The template count agreed with the live request. All 76 offline tests passed before the pilot.
+
+### Incident handoff results through 128K
+
+The [five owner runs](evidence.csv) share the same source hashes, pinned installed GGUF and runtime, 35/42 layers on ROCm0, q8_0 KV, thinking off, one fresh worker and one request per size. The worker log, template count and evaluated prompt count agree for each window. No cache reuse. Each response matched the regenerated answer key exactly and ended normally at 358 output tokens. These were the same 12 target records in progressively larger logs. Five successes do not establish reliability on new records or full windows.
+
+| Slot | Run suffix | Incidents | Input tokens | First text (s) | Request (s) | Input tok/s | Output tok/s | Min free VRAM (GiB) | Min available RAM (GiB) | Preflight (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16K | 583abbd8 | 368 | 12,292 | 7.80 | 16.66 | 1,577 | 40.30 | 6.60 | 26.28 | 65.50 |
+| 32K | f7f60506 | 743 | 24,579 | 15.75 | 24.94 | 1,562 | 38.82 | 6.40 | 26.27 | 95.39 |
+| 64K | 7940e904 | 1491 | 49,161 | 34.36 | 44.35 | 1,431 | 35.71 | 5.89 | 26.20 | 65.84 |
+| 96K | 2cca0637 | 2240 | 73,744 | 56.77 | 67.50 | 1,299 | 33.28 | 5.33 | 26.10 | 89.27 |
+| 128K | 519eb4bf | 2988 | 98,294 | 82.86 | 94.37 | 1,187 | 31.03 | 4.75 | 26.05 | 65.39 |
+
+- **Latency.** Request time excludes preflight and loading. Readiness took about 2.95 s throughout. The 128K prompt took 82.84 s to process and output took 11.50 s. The largest verified input was 98,294 tokens in a 131,072-token slot. Both allocation and occupancy increased together. The results cannot predict the cost of reserving 128K for short requests.
+- **Resources.** GPU KV buffers increased from 191.25 to 1,530 MiB. Worker RSS during chat peaked between 4.98 and 5.23 GiB. Storage reads were 29.84–30.59 GiB during preflight versus 46.6–61.1 MiB per chat. All workers exited with code zero and verified recovery in 3.11–3.81 s. No swap activity, resource warnings or live faults. Peak PSI full avg10 0.14%, CPU 63.875 °C, GPU edge/junction/memory 57/83/70 °C.
+- **Power observation.** The configured 272 W cap remained unchanged across 296 watchdog samples. The [AMDGPU power reading and selected cap](https://docs.kernel.org/gpu/amdgpu/thermal.html) are different fields. There were 57 readings above 272 W, all during prompt processing. The 128K run had 30 such samples out of 82 recorded before first text during the request, peaking at 329 W with a sample mean of 257 W. Cause unresolved. Keep the cap and protections in place and review power by phase on the next run.
+- **Proposed next test, not yet implemented.** Use the exact 12,292-token 16K fixture in a fresh 128K slot. Keep all other settings unchanged and compare against both existing endpoints. Check the same prompt hash, actual counts, zero reuse, exact retrieval and recovery. Measure time to first text, decode rate, VRAM and power. One manual request with existing deadlines and stops, no retries. This isolates window allocation from input length for the first comparison. Repeat on fresh cases before choosing an application default.
 
 ## Phase 3 · Allocation
+
+### 16K passed
+
+Owner run `smoke-20261220T123738.174948Z-0457c114` used the same plan as the first 16K launch. The log and slot confirmed 16,384 tokens. The single 39-token prompt asked for 19 + 23. The model generated three tokens and returned exactly `42`. First visible output took 673 ms and completion took 742 ms. No long-input or sustained throughput measurement.
+
+- **Timing.** Of 104.54 s from record creation through the final sample, 96.59 s preceded worker launch. Preflight reads the entire 36.08 GB GGUF and runtime files for SHA-256. Physical disk traffic and hash duration were not measured separately. Launch to ready took 2.95 s, launch to completed answer 4.69 s and verified recovery 3.07 s after exit code zero.
+- **Placement.** ROCm0 on the RX 7900 XTX held 35/42 layers and a 16,585.56 MiB model buffer. The GPU and CPU KV buffers totaled 191.25 and 21.25 MiB respectively, double the 8K values. The CPU mapped 3,851.49 and 13,428.04 MiB with lazy reads enabled for the larger embedding tensor. Physical residency per process was not measured.
+- **Resources.** Nine samples showed a 17.045 GiB peak VRAM increase and 6.914 GiB minimum free VRAM. GPU busy peaked in the samples at 59% during loading. The request fell between sample records. Available RAM fell at most 346 MiB from baseline to 26.769 GiB. No sampled swap activity or growth, peak PSI full avg10 0.03%, peak GPU power 82 W. The integrated display boot advisory was unchanged.
+
+This pass supplies the prerequisite for the first long-input test. The tiny-prompt allocation series remains separate.
+
+### Earlier 16K launch answered correctly, recovery timed out
+
+Owner run `smoke-20261220T122616.732305Z-9eb08bd4` confirmed a 16,384-token slot in the log and live response with 35/42 layers on ROCm0. GPU and CPU KV buffers totaled 191.25 and 21.25 MiB respectively. The worker loaded in 5.96 s and answered `42` correctly in 0.751 s with 39 prompt tokens and three output tokens. This tests allocation only. Across 53 samples, minimum free VRAM was 6.92 GiB, minimum available RAM 27.45 GiB and peak PSI full avg10 0.08%. No live journal faults or resource warnings. The display was connected to the integrated GPU. Its earlier boot advisory did not stop inference.
+
+The worker exited with code zero. All 45 observations recorded after exit showed empty Ollama, free VRAM back at baseline and RAM within tolerance. The only failed recovery condition was system swap. It rose from 672 to 1,212 KiB during loading and stayed there through the 45 s deadline. The 8K run had zero net growth. System counters cannot identify the responsible process. No evidence of a VRAM limit or persistent worker follows from this timeout. Review now shows final memory deltas and residual swap growth. All 66 offline tests passed.
+
+**Owner recovery review.** The 60-second same-boot check for `9eb08bd4` recorded no loaded model, recovered RAM and VRAM headroom, zero swap-in, no swap-out and 1,196 KiB residual swap. The run is `reviewed-idle` and the lock cleared. The original timeout still counts as a failed release.
+
+### Earlier 16K attempts blocked before launch
+
+Owner run `smoke-20261220T114206.690511Z-2b3172f2` at `989e971` verified the runtime and 36.08 GB GGUF. The first watchdog sample arrived 75.27 s after record creation. It found an AMDGPU `REG_WAIT` timeout in `optc31_disable_crtc` on the integrated GPU at 8.259 s after boot, about 21 min 50 s before that sample. The kernel logged a warning, which the initial benchmark classified as a blocking fault. The same signature appears in two of the five preceding boot journals. Its underlying cause remains unknown.
+
+The only sample showed 23.09 GiB free dedicated VRAM, 27.57 GiB available RAM and 0.04% PSI full avg10. No worker started, no context was allocated and no request was sent. No release review is needed. This is a startup block with unknown 16K capacity.
+
+The standalone preflight now screens the journal before runtime and GGUF hashing. The independent watchdog still repeats the check before load. Metadata-only `preflight-721773eac9b7453794d2bf9bfca62f63` reproduced the same blocker without scanning the files. All 58 offline tests passed. No inference retry or settings change was made.
+
+Owner attempts `7f870f5b` and `c9d79393` both stopped before file verification, with zero watchdog samples and zero requests. The first saw the same boot event. After restart the warning recurred at 7.757 s. The two affected boot journals place it 0.212 and 0.216 s after integrated AMDGPU initialization. The successful 8K boot had no matching timeout and had active dedicated GPU telemetry. The [Linux AMD display code](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/%2B/8a0224da5f808694b1fd0d00e26f0c8dcad179b5/drivers/gpu/drm/amd/display/dc/optc/dcn31/dcn31_optc.c) places the wait in display timing shutdown. This identifies the subsystem, without establishing why the warning occurred or guaranteeing stability.
+
+The inventory for `c9d79393` also showed the dedicated RX 7900 XTX runtime-suspended. A direct temperature read returned EBUSY. Briefly opening its PCI-matched render device read-only restored all measurements. Keeping the descriptor open alone did not prevent autosuspend. The strict sampler now checks suspension before each reading. All sensor requirements and resource limits remain in force. The [journal criteria](protocol.md#phase-1-standalone-gguf) preserve the isolated historical display message as an advisory. Recent, repeated, changed and live matches remain blocking.
+
+**Verification.** Metadata-only `preflight-b58a1339727d48b0bac9c11c945a4d5f` passed on the same boot with one advisory, zero loaded models, verified hashes, 25.93 GiB RAM available, 23.96 GiB VRAM free, 0% PSI full avg10, 30/36/40 °C dedicated temperatures and a 272 W cap. A separate 12-second idle check returned 12/12 complete samples without resource warnings or new journal faults. The 16K dry run proposed one request and 65 offline tests passed. No inference, driver or power configuration changes. Console summaries retain full local JSON reports.
+
+### 8K passed
 
 Run `smoke-20261219T142152.372738Z-790be9c8` used revision `b98d59c` plus the uncommitted pilot changes, with source hashes in the local manifest. The offline preview matched the original cold request and worker arguments except for `-c 8192`. Both the log and live slot confirmed the new allocation. The worker kept the 35/42 layer split and the 16,585.56 MiB GPU model buffer. The sole chat returned exactly `42` with a normal stop, 39 uncached prompt tokens and three generated tokens. No retries.
 
@@ -21,7 +82,7 @@ The repeatability column includes two warm calls in its resource extrema. Logged
 
 The 8K run took 77.29 s through the final sample, including 69.33 s of prelaunch checks and file verification. First visible answer took 610 ms after dispatch. Prompt processing was 64.21 tok/s. Decode measured 29.64 tok/s over only two intervals. Nine samples showed no swap activity or growth, zero PSI full avg10, CPU peak 52.75 °C, GPU edge/junction/memory peaks 37/48/54 °C and GPU power peak 79 W. No warnings or detected faults. Worker exit code zero. Memory recovered within tolerances.
 
-**Next decision.** Run the [16K command](../README.md#phase-3--context-allocation) first. The CLI accepts separate 16K, 32K, 64K, 96K and 128K tests with the original tiny prompt. All five are unmeasured. The 56 offline tests passed, including simulated progression and blocked skips. All five offline previews changed only the worker's context argument. The saved 8K pass satisfies the 16K prerequisite. No hardware runs were performed during preparation. Stop after any failure. Filling a window and validating retrieval require independent tests.
+The [larger allocation commands](../README.md#phase-3--context-allocation) use the same tiny prompt. The saved 8K pass satisfies the 16K prerequisite. Filling a window and validating retrieval require independent tests.
 
 ## Phase 1 and 2 standalone results
 
@@ -79,7 +140,7 @@ The previous project's BIOS 4.43 CPU stop of 85 °C comes from `scripts/suites/q
 
 ## Phase 0 desktop evidence
 
-Base revision `c3a235a39ab25bcfae4492479086f66a6d473aa5` plus uncommitted Phase 0 changes. One host inventory at 17:49:42 UTC, run `preflight-9d3edc1e33c44e31b3556da4b2f896f6`. The ignored JSON is in `.local/`. Four successful metadata calls, one desktop snapshot, zero inference requests. No load or cleanup attempted. No inventory warnings or blockers.
+Base revision `c3a235a39ab25bcfae4492479086f66a6d473aa5` plus uncommitted Phase 0 changes. One host inventory at 17:49:42 UTC, run `preflight-9d3edc1e33c44e31b3556da4b2f896f6`. The ignored JSON is in `.local/preflight/`. Four successful metadata calls, one desktop snapshot, zero inference requests. No load or cleanup attempted. No inventory warnings or blockers.
 
 - Ollama 0.40.21 on `127.0.0.1:11434` returned one exact `qwen4:35b-a3b` tag and zero loaded models. The full digest `2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd` matches `2590105c1e3f`. Subsequent preflights check the full digest against this observation.
 - Local size 36,981,025,364 bytes (34.44 GiB), architecture `qwen4exp`, weights `Q4_K_M`. The template fingerprint is in the JSON. Advertised capabilities include completion, vision, tools and thinking. Explicit thinking values were `false`, `"low"`, `"medium"`, `"high"`, `"xhigh"` and `"max"`. The advertised context is 1,048,576 tokens. Usable context, effort behavior and answer quality remain unmeasured.

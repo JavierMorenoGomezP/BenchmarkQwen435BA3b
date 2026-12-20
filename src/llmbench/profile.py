@@ -108,3 +108,24 @@ def repeat_preview():
                     {"case": "warm_changed", "body": changed, "expected_text": "63"},
                 ])
     return plan
+
+
+WORKLOAD_CONTEXTS = (16384, 32768, 65536, 98304, 131072)
+WORKLOAD_OUTPUT = 1024
+
+
+def workload_preview(context):
+    """The exact synthetic body is sized by the pinned worker before the single chat."""
+    if context not in WORKLOAD_CONTEXTS:
+        raise ValueError("Unsupported workload window")
+    plan = llama_preview(context=context)
+    del plan["expected_text"]
+    del plan["body"]["messages"]
+    plan["body"]["max_tokens"] = WORKLOAD_OUTPUT
+    plan.update(experiment="workload", fixture="incident-handoff-v1", seed=73411,
+                target_prompt_tokens=context * 3 // 4, tolerance_tokens=context // 100,
+                margin_tokens=512, target_records=12, max_sizing_rounds=4, sizing_seconds=30,
+                task="Extract 12 incident records from across a synthetic log into an ordered JSON array",
+                prerequisite="Verified 16K allocation and all preceding workload sizes",
+                scoring="All 12 records and fields exact, in order, normal stop and verified recovery")
+    return plan

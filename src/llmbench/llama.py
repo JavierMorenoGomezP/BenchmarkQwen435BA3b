@@ -149,6 +149,36 @@ class Server:
     def headers(self):
         return {"Content-Type": "application/json", "Authorization": "Bearer " + self.key}
 
+    def _format_request(self, path, body):
+        if path not in ("/apply-template", "/tokenize"):
+            raise ValueError("Unexpected formatting endpoint")
+        conn = self.connection(5)
+        try:
+            conn.request("POST", path, json.dumps(body), self.headers())
+            response = conn.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"{path} returned HTTP {response.status}")
+            data = response.read(2 * 1024**2 + 1)
+            if len(data) > 2 * 1024**2:
+                raise ValueError("Oversized formatting response")
+            result = json.loads(data, parse_constant=ollama.reject_constant)
+            if not isinstance(result, dict) or result.get("error"):
+                raise ValueError(f"Invalid {path} response")
+            return result
+        finally:
+            conn.close()
+
+    def count_tokens(self, body):
+        prompt = self._format_request("/apply-template", body).get("prompt")
+        if not isinstance(prompt, str) or body["messages"][0]["content"] not in prompt:
+            raise ValueError("Template omitted or changed the incident log")
+        tokens = self._format_request("/tokenize", {
+            "content": prompt, "add_special": True, "parse_special": True,
+        }).get("tokens")
+        if not isinstance(tokens, list) or not tokens or any(type(t) is not int or t < 0 for t in tokens):
+            raise ValueError("Invalid local tokenization")
+        return len(tokens)
+
     def idle(self):
         self.check()
         if not self.socket.exists():
@@ -188,7 +218,7 @@ class Server:
         kv = {}
         for device, size in re.findall(r"(CPU|ROCm0) KV buffer size\s*=\s*([\d.]+) MiB", logs):
             kv.setdefault(device, []).append(float(size))
-        if self.plan.get("experiment") == "allocation":
+        if self.plan.get("experiment") in ("allocation", "workload"):
             logged = re.search(r"n_slots = 1, n_ctx_slot = (\d+)", logs)
             if not logged or int(logged[1]) != context:
                 raise RuntimeError("Worker log does not confirm the requested context")
