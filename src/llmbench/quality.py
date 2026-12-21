@@ -47,16 +47,23 @@ OUTPUT = 2048
 INPUT_LIMIT = 4096
 
 
-def worker(context, effort, budget):
+def worker(context, effort, budget, *, kv="q8_0", layers=37, depth=2):
+    if kv not in ("q8_0", "f16") or layers not in (35, 37) or depth not in (0, 2):
+        raise ValueError("Unsupported worker settings")
     if effort not in profile.EFFORTS:
         raise ValueError("Unsupported GGUF reasoning effort")
     plan = profile.llama_preview("installed", context=context)
     del plan["expected_text"]
     plan.update(experiment="workload", effort=effort, output_style="quality", mtp_test=True,
-                draft_max=2, device="ROCm0", gpu_layers=37, margin_tokens=512, sizing_seconds=30)
+                draft_max=depth, device="ROCm0", gpu_layers=layers, margin_tokens=512, sizing_seconds=30)
     cmd = plan["command"]
-    cmd[cmd.index("-ngl") + 1] = "37"
-    profile.enable_mtp(cmd, 2)
+    cmd[cmd.index("-ngl") + 1] = str(layers)
+    if depth:
+        profile.enable_mtp(cmd, depth)
+    if kv != "q8_0":
+        for flag in ("-ctk", "-ctv", "--spec-draft-type-k", "--spec-draft-type-v"):
+            if flag in cmd:
+                cmd[cmd.index(flag) + 1] = kv
     if effort != "off":
         cmd[cmd.index("--reasoning") + 1] = "on"
         cmd.extend(["--reasoning-effort", effort])
@@ -106,6 +113,16 @@ def score(answer, expected):
         obj = json.loads(answer, object_pairs_hook=workload.unique_object, parse_constant=ollama.reject_constant)
     except (ValueError, RecursionError):
         obj = None
+    if type(next(iter(expected.values()))) is list:
+        # Audit export. Reject booleans in integer positions and extra elements.
+        def matches(value, target):
+            return (type(value) is list and len(value) == len(target)
+                    and all(type(v) is type(t) for v, t in zip(value, target)))
+        hits = {k: type(obj) is dict and matches(obj.get(k), v) and obj[k] == v for k,v in expected.items()}
+        valid = (type(obj) is dict and obj.keys() == expected.keys()
+                 and all(matches(obj[k], v) for k,v in expected.items()))
+        return dict(correct=valid and all(hits.values()), schema_valid=valid, field_matches=hits,
+                    fields_correct=sum(hits.values()), fields_total=len(hits))
     valid = (type(obj) is dict and obj.keys() == expected.keys()
              and all(type(value) is int for value in obj.values()))
     hits = {key: type(obj) is dict and type(obj.get(key)) is int and obj[key] == value

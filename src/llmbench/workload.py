@@ -57,6 +57,9 @@ TASKS = {
 
 def fixture(plan, count):
     """Keep the same target records at evenly spaced positions as distractors grow."""
+    if plan.get("scenario"):
+        from . import scenarios
+        return scenarios.fixture(plan, count)
     rng = random.Random(plan["seed"])
     n = plan["target_records"]
     if not n <= count <= 5000:

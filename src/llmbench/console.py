@@ -74,7 +74,7 @@ def workload_details(data):
         disk = f"  |  {reads / GIB:.2f} GiB storage reads" if reads is not None else ""
         print(f"Checks  {preflight_s:.2f} s{disk}")
     response = data.get("response") or {}
-    if "fields_correct" in response:
+    if "fields_correct" in response and not data.get("responses"):
         print(f"Score   {response['fields_correct']}/{response['fields_total']} fields  |  "
               f"{response['generation_tokens']} generated tokens including reasoning")
         if response.get("first_visible_s") is not None:
@@ -130,6 +130,21 @@ def result(data, path, *, reviewing=True):
     for response in data.get("responses") or [data.get("response")]:
         if response:
             score = "correct" if response.get("correct") else "incorrect or incomplete"
+            if response.get("done_reason") == "length":
+                score = "output budget exhausted"
+                if not response.get("answer"):
+                    score += " (no visible answer)"
+            elif response.get("schema_valid") is False:
+                score = "wrong JSON format, keys or types"
+            elif response.get("schema_valid") and not response.get("correct"):
+                score = "wrong values"
+            if data.get("responses") and "fields_correct" in response:
+                score += (f"  |  {response['fields_correct']}/{response['fields_total']} fields"
+                          f"  |  {response['generation_tokens']} generated")
+                if response.get("cached_tokens") is not None:
+                    score += f"  |  {response['cached_tokens']:,} cached"
+                if response.get("first_visible_s") is not None:
+                    score += f"  |  first text {response['first_visible_s']:.2f} s"
             elapsed = response.get("elapsed_s")
             timing = f"  |  {elapsed:.3f} s" if elapsed is not None else ""
             case = clean(response.get("case", "")).replace("_", " ")

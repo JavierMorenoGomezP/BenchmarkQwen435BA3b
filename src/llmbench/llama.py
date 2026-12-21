@@ -362,8 +362,8 @@ class Server:
                     or buffers != [selected] or set(kv) != {"CPU", selected}
                     or not re.search(r"flash_attn\s*=\s*enabled", logs)
                     or len(types) < 4 or len(types) % 2 or (not drafting and len(types) != 4)
-                    or set(types) != {"q8_0"}):
-                raise RuntimeError(f"Unverified {selected} placement, Flash Attention or q8_0 KV")
+                    or set(types) != {self.plan.get("kv_type", "q8_0")}):
+                raise RuntimeError(f"Unverified {selected} placement, Flash Attention or {self.plan.get('kv_type', 'q8_0')} KV")
             result.update(device=selected, gpu_model_mib=float(gpu[1]))
         else:
             result["rocm_model_mib"] = float(gpu[1])

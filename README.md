@@ -136,7 +136,7 @@ The [comparison](docs/protocol.md#fixed-input-comparison) stops at the first fai
 
 #### Final comparison for this desktop (completed through request 9)
 
-The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. The JSON and Python comparisons are complete. The [conservative matrix](#phase-4--conservative-matrix) is next. The original command below is retained for reproducibility.
+The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. The JSON and Python comparisons are complete. The [full Mega 2 run](#phase-4--mega-2) is next. The original command below is retained for reproducibility.
 
 The 37-layer candidate passed the short comparison. Preview the final placement batch offline with `PYTHONPATH=src python3 -B -m llmbench confirm`. Close unnecessary programs, leave Ollama idle, then run this once from a terminal.
 
@@ -205,7 +205,7 @@ Allow roughly 7–10 minutes including the first integrity scan, with a 20-minut
 
 ### Step C · English v2
 
-The [saved batch](docs/state.md#step-c--english-v2-results) stopped on formatting with verified release. Keep it for review. The next command is in [Phase 4](#phase-4--conservative-matrix).
+The [saved batch](docs/state.md#step-c--english-v2-results) stopped on formatting with verified release. Keep it for review. The next command is in [Phase 4](#phase-4--mega-2).
 
 The [six new requests](docs/protocol.md#step-c--english-v2) compare two-token drafting and ordinary decoding on English summaries. The prompt now lists accepted verb forms. The original strict score remains recorded. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mtp-prose`.
 
@@ -228,16 +228,35 @@ The [pilot results](docs/state.md#phase-4--thinking-pilot-results) are complete.
 
 [Batch 1](docs/protocol.md#phase-4--conservative-matrix) compares four reasoning settings on identical incident logs within each window and fill. It uses the installed model with the standalone worker. No extra download, environment or package is needed. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mega`.
 
-Cases 1–22 finished. Case 23 stopped before load on two occasions. Keep the original summary and all worker directories. Close unnecessary applications, leave Ollama running idle and keep the machine awake. Use this command once for the [reviewed continuation](docs/state.md#next--conservative-matrix).
+[Mega 1 finished](docs/state.md#mega-1-results) with 48 exact answers. The continuation preserved the original 22 rows and added 26. Retain the prior stops and all worker directories.
+
+### Phase 4 · Mega 2
+
+The [realistic workload protocol](docs/protocol.md#mega-2) compares 16K to 64K, 20% to 85% input fill and all four reasoning efforts. It adds a long export, a few matched configuration checks and a three-chat resident worker. The installed model, existing Python standard library and local llama.cpp runtime suffice.
+
+The [rehearsal](docs/state.md#mega-2-rehearsal-results) is complete. Skip to the full command below. Close unnecessary applications and other inference clients, leave Ollama running idle and keep the machine awake. Use an Ubuntu terminal. Preview either plan offline by leaving out `--run`.
+
+The original rehearsal command is recorded here for reference.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega --resume-26
+PYTHONPATH=src python3 -B -m llmbench mega2 --short --retry-wrong --run
 ```
 
-This authorizes only cases 23–48. The first is 16K at 60% fill and xhigh. The first integrity scan verifies the whole model using direct reads and reports peak memory pressure. The initial load may take longer with a cold file cache. Allow 30 seconds before case 23 and after each verified release through case 47. The next load requires three consecutive recovered readings strictly below 60 °C on the CPU, integrated GPU and the RX 7900 XTX edge, junction and memory. If needed, monitoring continues up to 120 seconds, then stops the session. Expect about 23–30 minutes if the 30-second checks usually pass. The session deadline is two hours. Press Ctrl+C once and wait for cleanup to interrupt.
+The rehearsal took 19 min 26 s including the integrity scan. All 11 cases and 13 planned chats completed. The 20-minute limit left too little time for the optional recheck. The full command verifies the reviewed rehearsal and software hashes. A timeout or operational stop leaves the full run blocked for review.
 
-The new `.local/smoke/mega-<id>.json` links the old batch, carries forward the first 22 scores and records new workers separately. The original stop remains in its source summary. A complete wrong answer counts toward quality. A warning, failed verification, incomplete answer or failed recovery ends the session. Preserve the files and review before any further attempt. No automatic retry or resume. The original `--run-48` command cannot run over this history.
+After reviewing the rehearsal, explicitly authorize the separate full run with
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench mega2 --retry-wrong --run
+```
+
+The full run has 268 cases and 272 planned chats. Allow roughly 9–13 hours for the first pass. Each 50 rechecks could add about 1.5–2.5 hours. The overall limit is 24 hours and 538 chats including rechecks. Estimates depend on output length, cooling and disk speed. Both modes stop early if necessary. Neither automatically starts another batch. Press Ctrl+C once and wait for cleanup to interrupt.
+
+`--retry-wrong` queues a complete, incorrect response for one extra attempt after first-pass coverage, subject to time and call limits. Omit it to disable rechecks. The original score stays in the denominator. A verified output budget exhaustion is recorded separately. Any resource warning, hardware fault, missing control, broken stream, timeout, invalid identity or uncertain cleanup stops the run. Never rerun a stopped session without reviewing its evidence.
+
+Keep `.local/smoke/mega2-short-<id>.json` or `.local/smoke/mega2-full-<id>.json` and the linked `smoke-*` directories. The command displays the exact path. Summaries are updated after every case, and the worker events are flushed independently. After a reboot, preserve the newest worker even when it is missing from the summary. The `review` command below shows only the most recent worker.
 
 ### Review
 

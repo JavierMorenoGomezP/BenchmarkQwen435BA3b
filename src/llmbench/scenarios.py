@@ -1,0 +1,98 @@
+"""Deterministic application tasks. No execution of generated text."""
+
+import random
+
+from . import workload
+
+TARGETS = {"ledger": 16, "trace": 22, "export": 96}
+
+
+def fixture(plan, count):
+    task = plan["scenario"]
+    n = TARGETS[task]
+    if not n <= count <= 5000:
+        raise ValueError("Invalid scenario size")
+    rng = random.Random(plan["seed"])
+    positions = [(2*i + 1) * count // (2*n) for i in range(n)]
+    selected = set(positions)
+    if task == "export":
+        ids = rng.sample(range(100000, 1000000), count)
+        records, expected = [], {}
+        for i, ticket in enumerate(ids):
+            key = f"INC-{ticket}"
+            service, team = rng.choice(workload.SERVICES), rng.choice(workload.OWNERS)
+            action, cause = rng.choice(workload.FIXES)
+            duration = rng.randint(2, 360)
+            flag = "yes" if i in selected else "no"
+            records.append(f"{key} | audit={flag} | {service} | {cause}. Team {team} restored service "
+                           f"after {duration} minutes. Action: {action}.")
+            if i in selected:
+                expected[key] = [service, team, duration, action]
+        question = ("Export every audit=yes incident and exclude audit=no. There are 96 audited incidents. "
+                    "Return a single JSON object keyed by the exact incident IDs. Each value must be the "
+                    "four-element array [service, team, minutes, action], with three lowercase strings and "
+                    "an integer for minutes. Include every audited ID once. No prose or Markdown.")
+    else:
+        account = rng.randrange(1000, 9000)
+        records = []
+        if task == "ledger":
+            batch = [(i, rng.choice((-31, -23, -11, -9, 7, 13, 19))) for i in range(n)]
+            for dest, src in ((4, 1), (10, 3), (14, 8)):
+                batch[dest] = batch[src]
+            stock = lowest = rng.randint(25, 50)
+            initial = stock
+            seen = set()
+            rejected = duplicates = 0
+            for key, delta in batch:
+                if key in seen:
+                    duplicates += 1
+                    continue
+                seen.add(key)
+                if stock + delta < 0:
+                    rejected += 1
+                else:
+                    stock += delta
+                    lowest = min(lowest, stock)
+            expected = dict(first_delta=batch[0][1], last_delta=batch[-1][1], final_stock=stock,
+                            minimum_stock=lowest, rejected=rejected, duplicates=duplicates)
+            question = (f"For warehouse {account} only, start with {initial} units. Read signed deltas in log "
+                        "order. Only the first occurrence of each event ID counts, even when rejected. Count "
+                        "each later occurrence as a duplicate. Reject a first occurrence that would make stock "
+                        "negative, leaving stock unchanged. Include initial stock in the minimum. Report first "
+                        "and last raw deltas before filtering, final and minimum stock and the two counts.")
+        else:
+            batch = [(i, rng.randrange(1, 9)) for i in range(n)]
+            cache = []
+            hits = evictions = 0
+            for _, key in batch:
+                if key in cache:
+                    hits += 1
+                    cache.remove(key)
+                elif len(cache) == 4:
+                    cache.pop(0)
+                    evictions += 1
+                cache.append(key)
+            expected = dict(first_key=batch[0][1], last_key=batch[-1][1], hits=hits,
+                            misses=n-hits, evictions=evictions, oldest=cache[0], newest=cache[-1])
+            question = (f"Trace this Python cache for tenant {account} only. Use its keys in log order. "
+                        "Report first and last input keys, hits, misses, evictions and final oldest and newest keys.\n"
+                        "cache = []\nhits = misses = evictions = 0\nfor k in keys:\n"
+                        "    if k in cache:\n        hits += 1\n        cache.remove(k)\n"
+                        "    else:\n        misses += 1\n        if len(cache) == 4:\n"
+                        "            cache.pop(0)\n            evictions += 1\n    cache.append(k)\n"
+                        "oldest, newest = cache[0], cache[-1]\n")
+        target = iter(batch)
+        for i in range(count):
+            if i in selected:
+                who = account
+                event, value = next(target)
+            else:
+                who = account + rng.randint(1, 99)
+                event, value = rng.randrange(100), rng.randint(-40, 40) if task == "ledger" else rng.randrange(1, 9)
+            detail = (f"warehouse={who} event=E{event:03} delta={value:+d}" if task == "ledger"
+                      else f"tenant={who} request=R{event:03} key={value}")
+            records.append(f"seq={i:05} | {detail} | source={rng.choice(workload.SERVICES)} | status=recorded")
+        question += (" Return only a JSON object with exactly these integer fields: "
+                     + ", ".join(expected) + ". No Markdown or other fields.")
+    message = "Use this ordered application log to answer the question after it.\n\n"
+    return message + "\n".join(records) + "\n\n" + question, expected, positions

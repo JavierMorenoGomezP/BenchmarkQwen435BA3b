@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-21 · Phase 4.** In three short paired tasks, low thinking solved 3/3 and off solved 0/3. Median request time increased from 1.23 to 4.36 seconds. All six workers recovered cleanly. The [conservative matrix](#next--conservative-matrix) has 22 exact answers in 22 completed requests. Case 23 stopped before load twice, first on the idle check and then on memory pressure. The revised direct-read preflight passed. The reviewed continuation still covers cases 23–48. Long-input reasoning quality and the final daily profile remain open.
+**2026-12-21 · Phase 4.** The [Mega 2 rehearsal](#mega-2-rehearsal-results) completed 11/11 cases and 13/13 planned chats with verified release. Five answers were exact. Several tasks exposed output budget or format problems. The full Mega 2 comparison is ready for the owner. No general default has been selected.
 
 ## Progress and next decision
 
@@ -16,7 +16,9 @@
 | 3 · Python and English | Python assertions were identical and 10.32% faster by median request time with MTP. Only one English pair finished before a scoring failure. |
 | 3 · English v2 | One completed pair had different wording. The next answer copied the source rows. No speed recommendation for prose. |
 | 4 · Thinking pilot | Low improved all three answers at the cost of longer waits. |
-| Next · Phase 4 | Continue at case 23 with the original inputs and order. |
+| 4 · Mega 1 | All four efforts passed 12/12 conditions each. The longest output was 268 tokens. |
+| 4 · Mega 2 rehearsal | All 11 workers exited cleanly. The warm requests reused 6,545 tokens each. Three isolated chats exhausted their output budgets. |
+| Next · Phase 4 | Run the full 268-case comparison of window, fill and effort, including eight diagnostic cases. |
 
 ## Local evidence
 
@@ -227,16 +229,66 @@ PSI measures time stalled under memory pressure. A high recent average can coinc
 
 Changed the large model verification to aligned direct reads with a 4 MiB buffer. On the subsequent boot, desktop preflight `preflight-cd37ac6c6e764086aa65d20c6700b360` verified all 36,078,191,648 bytes at the pinned digest. Across 39 samples peak full memory PSI avg10 was 0.00%, minimum available RAM 25.85 GiB, and swap-in and swap-out stayed zero. Environment checks matched the first 22 cases. The different boot and cache state limit causal conclusions. Direct verification may change cold load times. Keep the two sessions separate when comparing timings.
 
-### Next · Conservative matrix
+### Mega 1 results
 
-Run `PYTHONPATH=src python3 -B -m llmbench mega --resume-26` once from the repository root. The [continuation](protocol.md#reviewed-continuation-from-case-23) starts at 16K / 60% / xhigh, then off, then all 24K and 32K conditions. The owner requested a 30-second minimum and temperatures strictly below 60 °C. These rules apply to the initial rest and 25 gaps between new requests. The original 22 rows retain their measured timing and limits. Allow about 23–30 minutes if most checks pass after 30 seconds. Extra cooling can extend the estimate. The two-hour session limit remains.
+The owner completed `mega-8f2a3a7b614c4a16a1559798e2dd9409`. Rechecked the [26 new workers](evidence.csv) against the plans, source hashes at review, fixture keys, prompt counts, draft counters, resource records and exit events. The first 22 rows exactly match the earlier batch. Cases 23–48 took 22 min 50 s. The two productive sessions took 62 min 51 s combined, including 46 min 20 s of after-release rest. The prelaunch stops remain in the history and contributed no answers.
 
-Replaying all 22 saved cooldowns offline gave three consecutive qualifying readings at the first sample after 30 seconds in every case. The hottest reading at those checks was GPU memory at 54 °C. Live temperatures may differ with less time between requests and longer inputs. No new inference ran during the fix.
+All 48 responses were exact, with 192/192 individual durations and 144/144 calculations. One fresh worker per chat, zero prompt reuse, 37/42 layers on ROCm0, installed Q4_K_M weights, lazy CPU embeddings, q8_0 KV, MTP depth two, temperature zero. There were 413,064 input tokens and 8,632 generated tokens including reasoning. The first 22 responses used the older cooling rule. The continuation used 30-second minimum rests. Four of its last 11 gaps took more than 30.5 s, the longest about 43 s. Load and thermal comparisons across sessions have different cache and cooling conditions.
 
-1. **Conservative batch.** Review exact scores, retrieval versus arithmetic errors, latency, generated tokens and hardware margins at each condition. Keep all failed runs.
-2. **Realistic batch.** Design only after review. Use the promising settings on unseen application tasks with representative fills and output lengths.
-3. **Limits batch.** Design only after reviewing the realistic results. Increase demands in bounded stages to distinguish useful accuracy, latency and resource limits. Account for the prior 128K retrieval failure.
-4. **Phase 5 · Confirmation.** Freeze a candidate and test unseen records, repeated cold and warm runs, and a monitored 10-minute normal desktop session. The original Ollama profile remains stopped. Verify controls and live behavior separately before any service recommendation. Publish a machine-readable profile and standalone AI-Context.md only for a validated execution path.
+| Effort | Exact | Median first visible text | Median request | Request range | Median generated tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 12/12 | 4.32 s | 5.09 s | 2.87–12.54 s | 60 |
+| Low | 12/12 | 5.98 s | 6.70 s | 4.02–14.48 s | 184.5 |
+| High | 12/12 | 6.57 s | 7.32 s | 4.26–15.32 s | 248 |
+| Xhigh | 12/12 | 6.96 s | 7.70 s | 4.25–15.49 s | 256 |
+
+Off won on latency at all 12 matched cells. All inputs asked about the same four incidents, so these are repeated checks of a narrow task. The earlier thinking pilot found low valuable for harder logic. Mega 1 alone cannot rank reasoning quality.
+
+| Window | Median request | Median prompt tok/s | Median generation tok/s | Min free VRAM |
+| --- | ---: | ---: | ---: | ---: |
+| 12K | 5.33 s | 1,547 | 77.9 | 4.76 GiB |
+| 16K | 6.60 s | 1,623 | 76.5 | 4.77 GiB |
+| 24K | 8.69 s | 1,653 | 75.1 | 4.65 GiB |
+| 32K | 10.79 s | 1,666 | 74.3 | 4.51 GiB |
+
+At 20%, 40% and 60% fill the respective median request times were 4.96, 7.28 and 10.31 s. Input grew with both window and fill, from 2,461 to 19,666 tokens. Most of the extra time preceded visible output. The earlier fixed-input comparison better isolates allocation costs. Generated lengths ranged from 47 to 268 tokens despite a 4,096-token allowance. Median load was 1.95 s, maximum 24.04 s. Median release time was 3.47 s. Total chat time was 6 min 10 s. Longer output and repeated use of the same worker merit separate tests.
+
+All 48 workers exited zero and verified release. Minimum available RAM was 26.84 GiB, minimum free VRAM 4.51 GiB. No peak swap increase or watchdog warnings. Peak memory full PSI avg10 was 0.08%, CPU 64.5 °C, GPU edge 57 °C, junction 81 °C and GPU memory 68 °C. With 272 W configured, 51/310 samples before visible output and 0/40 later samples exceeded the cap. Peak sampled GPU power was 309 W. The earlier interval can include reasoning. The readings alone cannot establish sustained power or energy consumption.
+
+### Mega 2 rehearsal results
+
+The owner completed `mega2-short-92367642b5894484ac3ee7a4a6d58e5a` with VS Code open. All [11 cases](evidence.csv) finished in 19 min 26 s including a 39.7 s first preflight and 8 min 36 s of chat time. The only queued recheck, case 1, was skipped under the 20-minute limit. The live retry path remains untested. All 11 workers exited zero and verified release. The rehearsal exercised every window, fill, effort, task and configuration. It used different seeds from the full run.
+
+| Case | Window and input | Task and effort | Request time | Result |
+| --- | --- | --- | ---: | --- |
+| 1 | 16K 20% | Ledger off | 3.2 s | 2/6 fields correct |
+| 2 | 16K 85% | Trace high | 31.6 s | All 1,664 tokens spent before visible text |
+| 3–6 | 32K 40% | Ledger low | 23.9–29.4 s | 6/6 in all four configurations |
+| 7 | 32K 60% | Export off | 39.3 s | 94/96 correct, two missing IDs and one extra |
+| 8 | 48K 75% | Ledger high | 55.5 s | 6/6 correct |
+| 9 | 64K 85% | Trace xhigh | 106.8 s | All 4,096 tokens spent before visible text |
+| 10 | 16K 40% | Resident ledger off | 18.7 / 15.1 / 15.1 s | All three failed strict JSON and contained wrong values |
+| 11 | 24K 40% | Export low | 123.5 s | All 8,192 tokens spent before visible text |
+
+Rescoring visible answers against the regenerated keys reproduced every score. Across 13 chats there were five exact, five completed wrong and three length stops. The seven primary cases yielded two exact answers. The three extra successes repeated the same ledger in different configurations. This sample cannot rank efforts or establish a context limit. The exhausted budgets are important application outcomes. Keep the original caps and scoring for paired comparisons.
+
+At 32K/40% with low effort, baseline, MTP disabled, 35 layers and F16 KV respectively generated 70.9, 45.0, 56.2 and 68.2 tokens/s and left at least 4.51, 5.52, 5.40 and 4.22 GiB free VRAM. All used 13,105 input tokens. Generated lengths varied from 990 to 1,291 tokens, so the fastest single completion with F16 does not establish a speed advantage.
+
+**Case 10.** This was one worker with MTP and thinking off, a cold request and two identical warm prompts. Each warm chat reused 6,545 of 6,549 tokens. First visible text fell from 3.90 s to 0.08 s. The previous console showed only the final chat's 697 generated tokens and first-text time. Cold generated 681 and both warm chats generated 697 each. All returned prose and fenced JSON despite the bare JSON requirement, scoring 0/6 each. Inspecting the embedded objects separately gives 3/6, 4/6 and 4/6. Final stock was 43 cold and 33 both times warm, against 40 expected. Both warm answers were identical. Keep strict scores unchanged.
+
+GPU memory governed the waits. Case 9 peaked at 83 °C junction and 70 °C memory, compared with 75 °C and 68 °C in case 10. After case 9 GPU memory reached 59 °C at 70 s and rebounded to 60 °C during preflight. The 91 s reading was cumulative, adding about 21 s. The next waits lasted 30 and 71 s between requests and 110 s after release. Case 11 also needed about 11 s more before loading. No excessive heat stop occurred.
+
+Across 1,128 watchdog samples, available RAM stayed at or above 24.69 GiB rounded and free VRAM at or above 3.82 GiB rounded. Zero swap usage, zero full memory PSI avg10, no resource warnings or fatal events. CPU peaked at 62.1 °C, iGPU 52 °C, GPU edge 58 °C and sampled power 316 W. The isolated boot display advisory and one nonfatal AMD SVM workqueue message in case 3 were recorded. VS Code's impact on timing and headroom cannot be isolated without a paired run. These observations support proceeding with other applications closed.
+
+### Next · Full Mega 2
+
+Run `PYTHONPATH=src python3 -B -m llmbench mega2 --retry-wrong --run` once from this root. Follow the [protocol](protocol.md#mega-2). Keep 260 primary comparisons and eight diagnostic cases, 272 initial chats. Recheck eligible incorrect answers once after first-pass coverage, at most 538 chats total. Preserve resource stops, the 720 s case timer and 300 s chat timer. No automatic resume. Review the saved results before any further experiment.
+
+Allow about 9–13 hours before rechecks. The planning range uses 5.91 million target input tokens at 1,600 tokens/s, roughly 64 generated tokens/s with MTP and 45 without it, 10 s overhead per worker and 60–100 s cooling per chat once warm. It assumes 450–650, 1,200–1,700, 2,200–3,200 and 3,200–4,000 generated tokens across ascending efforts for ledger and trace, and 1,800–2,200 off or 5,700–7,800 thinking for exports, clipped to each budget. Each 50 extra chats at a similar mix adds about 1.5–2.5 hours. The owner allowed longer execution. The 24-hour limit includes rechecks. Completion remains subject to duration, environment and resource checks.
+
+Offline validation passed all 175 tests, both previews and the full prerequisite check on the saved history. The [reviewed source change](../configs/mega2-review.json) extends the overall deadline, tightens first sizing for shared targets, reports per-chat scores and cooldown details, and binds the exact rehearsal to the reviewed code. No new inference was run during review.
+
+Review the rehearsal before the full run. Reserve 96K, 128K, denser inputs and limits testing for a separate Mega 3 decision. Revisit the old 128K retrieval failure. Later freeze a candidate and confirm on unseen inputs, repeated cold and warm runs and a normal desktop session. The standalone worker findings cannot validate the original Ollama service. No daily profile or AI-Context.md yet.
 
 ### What the installed model uses
 

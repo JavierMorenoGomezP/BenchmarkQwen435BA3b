@@ -145,6 +145,13 @@ def receive_llama(response, plan, stats, start):
                 stats["occupancy_verified"] = (
                     stats["prompt_tokens"] == stats["evaluated_prompt_tokens"] == plan["prompt_tokens"]
                     and stats["cached_tokens"] in (None, 0))
+                if plan.get("resident") and plan.get("warm"):
+                    cached = stats["cached_tokens"]
+                    stats["occupancy_verified"] = (
+                        cached is not None and stats["prompt_tokens"] == plan["prompt_tokens"]
+                        and stats["evaluated_prompt_tokens"] + cached == plan["prompt_tokens"])
+                if plan.get("scenario") and stats["done_reason"] == "length":
+                    stats["correct"] = False
             else:
                 stats["correct"] = stats["answer"].strip() == plan["expected_text"]
             return
@@ -168,7 +175,8 @@ def receive_llama(response, plan, stats, start):
             if reasoning.strip() or plan.get("effort", "off") == "off":
                 stats["reasoning_seen"] = True
         content = delta.get("content") or ""
-        if not isinstance(content, str) or len(visible) + len(content) > 16384:
+        limit = 32768 if plan.get("scenario") else 16384
+        if not isinstance(content, str) or len(visible) + len(content) > limit:
             raise ValueError("Invalid visible output")
         if content.strip() and stats["first_visible_s"] is None:
             stats["first_visible_s"] = time.monotonic() - start

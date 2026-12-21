@@ -300,7 +300,11 @@ def standalone_requests(plan, record, result, watcher, server):
     if "cases" in plan:
         result["responses"] = []
     for index, case in enumerate(cases):
-        if index:
+        if index and plan.get("resident"):
+            thermal_wait(record, result, watcher, server=server)
+            if not server.idle() or server.placement() != result["model"]:
+                raise RuntimeError("Resident worker changed between chats")
+        elif index:
             # Do not let a quick completion bypass an intervening hardware check.
             ended = time.monotonic()
             while True:
@@ -321,6 +325,11 @@ def standalone_requests(plan, record, result, watcher, server):
                 result["load_to_first_visible_s"] = response["launch_to_request_s"] + response["first_visible_s"]
         if not server.idle() or server.placement() != result["model"]:
             raise RuntimeError("Worker idleness or placement unverified")
+        if plan.get("resident"):
+            check_answer(response, plan["body"]["max_tokens"], plan["effort"])
+            if response["cached_tokens"] is None or (not index and response["cached_tokens"] != 0):
+                raise RuntimeError("Unverified resident cache counts")
+            continue
         # Preserve normal cleanup for a completed but incorrect answer. The
         # outer scorer will fail the run after release, with no further calls.
         try:
@@ -387,12 +396,83 @@ def hot_sensors(sample, limits):
                      for key, limit in limits.items() if sample[key] >= limit)
 
 
+COOL_CHECKS = (10, 30, 50, 70, 90, 110, 120)
+SENSOR_NAMES = dict(cpu_c="CPU", gpu_edge_c="GPU edge", gpu_junction_c="GPU junction",
+                    gpu_mem_c="GPU memory", igpu_c="integrated GPU")
+
+
+def thermal_wait(record, result, watcher, *, server=None, started=None):
+    """Mega 2 uses scheduled decisions while the independent sampler stays live."""
+    limits = result["idle_limits_c"]
+    entered = time.monotonic()
+    start = entered if started is None else started
+    phase = "resident" if server else "preload" if started is not None else "release"
+    label = {"resident": "between chats", "preload": "before load", "release": "after release"}[phase]
+    idle = dict(engine="llama.cpp", mtp_test=True, samples=0, min={}, max={}, diagnostics=[],
+                started=start, phase=phase)
+    result.setdefault("thermal_checks", []).append(idle)
+    if phase == "release":
+        if result["release"] != "verified":
+            raise RuntimeError("Cannot rest before verified release")
+        result["cooldown"] = idle
+    record.event("thermal_wait", phase=phase, monotonic=start)
+    index = 0
+    if started is not None:
+        # A rebound during the next preflight does not create another two-minute rest.
+        elapsed = time.monotonic() - start
+        while index < len(COOL_CHECKS) - 1 and COOL_CHECKS[index] < elapsed:
+            index += 1
+    while time.monotonic() < start + COOL_CHECKS[-1] + 4:
+        packet = watcher.next(record)
+        if packet is None:
+            continue
+        if server:
+            server.check()
+        sample = observe(idle, packet)
+        below = cool_enough(sample, limits)
+        elapsed = packet["monotonic"] - start
+        if elapsed < COOL_CHECKS[index]:
+            continue
+        while index + 1 < len(COOL_CHECKS) and elapsed >= COOL_CHECKS[index + 1]:
+            index += 1
+        final = index == len(COOL_CHECKS) - 1
+        hottest = max(limits, key=sample.get)
+        peak = sample[hottest]
+        sensor = f"{SENSOR_NAMES[hottest]} {peak:g}°C"
+        waited = packet["monotonic"] - entered
+        memory_ok = server is not None or recovered(result["baseline"], sample)
+        record.event("thermal_check", phase=phase, elapsed_s=elapsed, wait_s=waited,
+                     sensor=hottest, peak_c=peak, memory_ok=memory_ok)
+        if final and peak > 70:
+            raise RuntimeError(f"Excessive heat after two minutes ({sensor})")
+        if final and not memory_ok:
+            raise RuntimeError("Memory recovery lost during rest")
+        if memory_ok and (below or final):
+            idle.update(verified=True, elapsed_s=elapsed, wait_s=waited, hottest_sensor=hottest,
+                        peak_at_release_c=peak)
+            total = f" ({elapsed:.0f} s total rest)" if phase == "preload" else ""
+            print(f"Ready   {waited:.0f} s {label}{total}  |  {sensor}", flush=True)
+            return
+        index += 1
+        print(f"Rest    {label}  |  {sensor}  |  next check at {COOL_CHECKS[index]} s total", flush=True)
+    raise TimeoutError("Missing final temperature check")
+
+
 def matrix_idle(plan, record, result, watcher, first):
     """Wait only before dispatch, with the original watchdog and no worker."""
     limits = plan["idle_below_c"]
     handoff = plan.get("initial_rest", False)
     sample = result["baseline"]
     start = first["monotonic"]
+    if plan.get("scenario"):
+        result["idle_limits_c"] = limits
+        if not cool_enough(sample, limits):
+            previous = plan.get("rest_started", start)
+            if start - previous < COOL_CHECKS[-1]:
+                thermal_wait(record, result, watcher, started=previous)
+            elif max(sample[k] for k in limits) > 70:
+                raise RuntimeError("Excessive heat before loading. " + hot_sensors(sample, limits))
+        return
     if not cool_enough(sample, limits) or handoff:
         if not handoff and "rest_deadline" not in plan:
             raise RuntimeError("Above idle temperature limits before loading. " + hot_sensors(sample, limits))
@@ -476,10 +556,12 @@ def supervise(plan, record, result, watcher, report):
         verify_release(record, result, watcher)
 
 
-def check_answer(response, budget=OUTPUT, effort=None):
+def check_answer(response, budget=OUTPUT, effort=None, *, score_budget=False):
     if effort is None and response["reasoning_seen"]:
         raise RuntimeError("Reasoning despite think=false")
-    if response["done_reason"] != "stop" or not 0 < response["generation_tokens"] < budget:
+    exhausted = (score_budget and response["done_reason"] == "length"
+                 and response["generation_tokens"] == budget)
+    if not exhausted and (response["done_reason"] != "stop" or not 0 < response["generation_tokens"] < budget):
         raise RuntimeError("Incomplete answer or invalid generation count")
     if response.get("occupancy_verified") is False:
         raise RuntimeError("Rendered and evaluated token counts differ or cache reuse detected")
@@ -487,7 +569,8 @@ def check_answer(response, budget=OUTPUT, effort=None):
         if (effort not in EFFORTS or response.get("unverified_reasoning")
                 or response["reasoning_seen"] != (effort != "off")
                 or (effort == "off" and response.get("reported_reasoning_tokens"))
-                or response.get("occupancy_verified") is not True or not response["answer"].strip()):
+                or response.get("occupancy_verified") is not True
+                or not response["answer"].strip() and not (exhausted and response["reasoning_seen"])):
             raise RuntimeError("Unverified reasoning mode or missing visible answer")
         # In Phase 4 a wrong completed answer is a quality observation, scored after release.
         return
@@ -606,23 +689,31 @@ def attempt(plan, preflight, prior, *, as_json=False):
         watcher = Watchdog(initial_caps(report["desktop"]))
         supervise(plan, record, result, watcher, report)
         check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT,
-                     plan["effort"] if plan.get("thinking_case") else None)
+                     plan["effort"] if plan.get("thinking_case") else None,
+                     score_budget=bool(plan.get("scenario") and not plan.get("resident")))
         if plan.get("mtp_test"):
             log = (record.path / "server.log").read_text(errors="replace")
             result["drafting"] = mtp.counters(result["response"], log, plan["draft_max"])
         if "comparison_id" in plan:
             answer = result["response"]
-            if answer.get("cached_tokens") != 0:
+            if not plan.get("resident") and answer.get("cached_tokens") != 0:
                 raise RuntimeError("Fixed-input comparison requires explicit zero prompt cache reuse")
-            if any(answer.get(key) is None for key in ("first_visible_s", "generation_tok_s", "prompt_tok_s")):
+            required = ["generation_tok_s", "prompt_tok_s"]
+            if answer["done_reason"] != "length":
+                required.append("first_visible_s")
+            if any(answer.get(key) is None for key in required):
                 raise RuntimeError("Incomplete fixed-input timing measurements")
         if repeat and len(result["responses"]) != 3:
             raise RuntimeError("Incomplete repeatability sequence")
         if plan.get("matrix") and plan["rest_s"]:
             record.event("scored_before_rest", release=result["release"], score=result["response"]["fields_correct"])
-            print(f"Scored  {result['response']['fields_correct']}/7 fields  |  release verified",
-                  file=sys.stderr, flush=True)
-            cooldown(plan, record, result, watcher)
+            scores = ", ".join(f"{r['fields_correct']}/{r['fields_total']}"
+                               for r in result.get("responses") or [result["response"]])
+            print(f"Scored  {scores} fields  |  release verified", file=sys.stderr, flush=True)
+            if plan.get("scenario"):
+                thermal_wait(record, result, watcher)
+            else:
+                cooldown(plan, record, result, watcher)
         result["status"] = "scored" if plan.get("thinking_case") else "passed"
     except KeyboardInterrupt:
         result.update(status="interrupted", reason="Operator interruption")

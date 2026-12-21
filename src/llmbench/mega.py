@@ -118,9 +118,9 @@ def reviewed_pressure_stop(path, source):
         raise RuntimeError("Cannot verify the reviewed memory pressure stop before case 23")
 
 
-def continuation(cases):
+def continuation(cases, history=None):
     """Validate the exact stopped history and restore only the scored prefix."""
-    history = evidence.runs()
+    history = evidence.runs() if history is None else list(history)
     if len(history) < COMPLETED + 2:
         raise RuntimeError("Missing reviewed case 23 history")
     pressure_stop = history.pop()

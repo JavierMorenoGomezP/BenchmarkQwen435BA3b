@@ -227,6 +227,48 @@ At the owner's request, monitor for at least 30 seconds before case 23 and after
 
 Recheck before every load. If a temperature rebounds, require three consecutive qualifying readings within the time left from the previous rest. Stop if readiness takes over 120 seconds from the start of that rest. Hardware warnings, journal faults, lost telemetry or competing clients still block immediately. Report the sensor and threshold on a temperature stop. Never retry a request.
 
+### Mega 2
+
+How do window, actual input occupancy and reasoning effort affect correctness, first useful text, prompt and generation throughput, recovery and headroom on longer application tasks? The [terminal instructions](../README.md#phase-4--mega-2) offer two separate authorizations. `mega2` and `mega2 --short` are fully offline previews. Add `--run` for exactly one mode. Add `--retry-wrong` to opt into bounded, deferred quality rechecks. There is no automatic transition, restart or resume.
+
+The rehearsal requires the reviewed Mega 1 chain, including the two prelaunch blocks at case 23, the exact 22 carried rows and the verified new 26 workers. Verify artifact fingerprints under the run lock. The full invocation also requires that a complete short run is the latest activity. Check order, worker artifacts, code hashes, verified cooldowns and cleanup. The operator should review the rehearsal before authorizing the full run. Changed software, runtime, device, model, kernel or service configuration, unverified cleanup or newer activity requires review.
+
+All rehearsal workers must have identical source hashes. A change since rehearsal requires an exact match to the [reviewed transition](../configs/mega2-review.json) for the batch file and both Python source trees. Hash the raw batch bytes and the sorted JSON map of module names to file digests with SHA-256. The approved changes cover the overall deadline, terminal and cooldown reporting, shared prompt sizing and this verification. Preserve all original artifact checks.
+
+| Mode | Cases | Planned chats | Maximum with rechecks | Wall budget |
+| --- | ---: | ---: | ---: | ---: |
+| Short | 11 | 13 | 14 | 1,200 s |
+| Full | 268 | 272 | 538 | 86,400 s |
+
+Time includes boot readiness, SHA-256 verification, sizing, chats and cooling. Reserve the last 30 seconds for termination and writing evidence. Keep a 720-second per-case timer bounded by the remaining session time, with load 180 s, sizing 30 s, individual chat 300 s and release 45 s. Skip discretionary rechecks when less than 120 s of working time remains. Stop before a new primary case if less than 45 s remains. Report incomplete coverage even on a time stop. An operating system hang can prevent normal timed shutdown.
+
+#### Coverage and controls
+
+- Fixed installed GGUF and standalone llama.cpp, one ROCm0 worker, 37 of 42 layers, lazy CPU embedding reads, Flash Attention, 512 batch and microbatch, six threads, Q8_0 KV, embedded MTP depth two, temperature zero, no vision. Use the existing service, worker, digest, journal, independent watchdog and cleanup controls. Do not write system settings.
+- Full primary grid uses 16K, 24K, 32K, 48K and 64K. Cross 20%, 40%, 60%, 75% and 85% prompt fill with off, low, high and xhigh. One K means 1,024 tokens. Sweep fills from small to large and rotate effort order within each task. Compare 100 warehouse and 100 cache-trace cases. Add 60 export cases across 15 cells with room for at least 8,192 input and 6,144 generated tokens. These 260 cases are mandatory for the full comparison.
+- Match the user text across effort and configuration at the same task and target token count. Preserve the first record count, input hash and rendered token count, even across different allocations. Allow the same sizing tolerance and eight-token header difference as Mega 1. Reserve 512 tokens and one percentage point of sizing tolerance. Cap output at the remaining space rounded down to a multiple of 128, at most 4,096 for reasoning tasks and 8,192 for exports. This varies from 1,664 to 4,096 and 6,272 to 8,192 respectively. Track actual input, output and budget separately. Interpret high-fill truncation in light of its smaller output allowance.
+- During full-run sizing, constrain the first prompt to within 0.5% of its window and within 1% of the smallest window sharing that target minus eight tokens. For example, 48K at 20% and 16K at 60% share a target of 9,830 tokens. The first prompt must be within 155 tokens so that an effort header change still fits the 163-token tolerance at 16K.
+- Use deterministic seeds from target length with separate rehearsal and full ranges. The full schedule has 52 distinct task and absolute target combinations. Comparisons at different lengths can also change the examples. These repeated measures do not establish population reliability. The first-pass per-effort totals exclude configuration checks, warm requests and retries.
+- At both 16K and 32K with 40% input and low reasoning, compare the ledger baseline against three independent changes. Use F16 for both target and draft K/V, disable MTP, or offload 35 layers. Verify the actual KV types, offload count and draft activity from server evidence. Keep weight quantization unchanged. Inspect the paired latency and free VRAM differences. Six comparisons provide exploratory evidence only.
+- Main comparisons use a fresh worker and require zero prompt reuse. At the same two windows add an off-effort, no-MTP ledger diagnostic with one fresh and two identical warm requests in the same worker. Keep one slot, check idleness and placement, and account for every rendered token as evaluated or cached. Record each response and cache count. Require verified release after the group. Repeated inputs measure potential cache benefit and cannot predict arbitrary new-request latency.
+- The short rehearsal selects 16K/20% ledger off, 16K/85% trace high, 32K/40% ledger low with baseline and all three variants, 32K/60% export off, 48K/75% ledger high, 64K/85% trace xhigh, 16K/40% resident ledger off and 24K/40% export low. Exercise controls and identify operational issues. Do not select an effort from this unbalanced subset.
+
+#### Tasks, scores and stopping
+
+`ledger-v1` extracts 16 events for a single warehouse. Return two raw deltas, final stock, minimum stock, rejections and duplicates after applying the signed changes in order. `trace-v1` asks for the behavior of a four-entry LRU cache on 22 dispersed tenant requests. Match the first and last keys, hits, misses, evictions, oldest and newest keys. `export-v1` requests a JSON object containing 96 audited incidents with the exact service, team, integer duration and action for each ID. Count a row only when all four fields and their types match. Reject extra or duplicate keys, type substitutions, missing values and surrounding text. Never execute generated text or store private reasoning.
+
+Target all required answers exact, no exhausted budgets, all controls verified and more than 3 GiB free VRAM throughout. Measure latency with no assumed user cutoff. Report the first-pass denominator, partial fields, answer lengths, observed cache counts, resource outcomes and any missing cases. A completed rehearsal means the procedure worked. It can contain scored quality mistakes. A completed wrong answer stays in the denominator. A server-confirmed normal length finish with exactly the requested token budget, valid effort evidence, full prompt accounting and complete stream is a budget miss in isolated cases. It can have reasoning but no visible answer. Do not score a broken stream or missing normal output this way.
+
+When explicitly enabled, append one repeat for each clean wrong isolated answer after all first attempts, at most one total in short mode. Reuse the same input, settings and budget with a fresh worker. A repeat can be identical at temperature zero. Record both scores. Never queue another retry, a resident group, a length stop or an operational fault. Stop on any warning, critical reading, missing telemetry, monitor loss, competing client, driver or kernel fault, timeout, unverified behavior, failed release or interruption. Do not relaunch the service or run another experiment.
+
+#### Cooling and evidence
+
+After each verified release and between resident chats, retain the one-second watchdog. Check readiness at elapsed 10, 30, 50, 70, 90, 110 and 120 seconds. Continue at the first check with all CPU, iGPU and dedicated edge, junction and memory temperatures strictly below 60 °C. At the two-minute check allow readings through 70 °C inclusive and stop for any higher value. Recheck before load. Existing hardware warning and emergency stop rules always take precedence. Require memory recovery after unload. During resident waits keep checking the owned worker and loaded-state resource limits. A late or missing sample cannot establish readiness.
+
+On a rebound before the next load, report only the additional wait alongside the total time since release rest began. The two-minute clock continues across workers. Report the hottest sensor and phase at each decision. Keep separate scores, cache counts and first-text times for each resident chat.
+
+Save the plan, run IDs and partial summary in `.local/smoke/mega2-{short,full}-<id>.json`. Keep worker manifests, inventories, synthetic requests, logs, scored visible outputs, measurements, cooldown decisions, failures and exits in the usual worker folders. Inspect incomplete worker evidence after a power loss. Review all outcomes before any limits experiment.
+
 ## Final handoff
 
 Write one tested profile in configs/qwen4.toml and a self-contained AI-Context.md of about 300–500 words. Include the following.
