@@ -38,6 +38,17 @@ VULKAN_FILES = {
 }
 BACKEND_ORDER = ("ROCm0", "Vulkan0", "Vulkan0", "ROCm0", "ROCm0", "Vulkan0")
 MTP_ORDER = (0, 2, 2, 0, 0, 2)
+# Read-only review of the stopped v1 task batch. See docs/state.md for the decision.
+PROSE_REVIEW_BATCH = "mtp-tasks-bbcf45285b2545d89f364219ca063718"
+PROSE_REVIEW_SHA256 = "ab20cc6e7c9314d9071efcdc3e574aeff41443f2e6e1ece91ca6c5c5c36eae54"
+ENGLISH_REVIEW_BATCH = "mtp-prose-60a001b7432249fe85748987443615af"
+ENGLISH_REVIEW_SHA256 = "db24d37336260108764cd52bf80776c0c2221c80e49aaab143231d61b7732f08"
+
+
+def enable_mtp(cmd, depth):
+    cmd[cmd.index("--spec-type") + 1] = "draft-mtp"
+    cmd.extend(["--spec-draft-n-max", str(depth), "--spec-draft-type-k", "q8_0",
+                "--spec-draft-type-v", "q8_0"])
 
 
 def smoke_preview():

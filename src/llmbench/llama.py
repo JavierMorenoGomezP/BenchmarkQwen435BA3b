@@ -225,7 +225,13 @@ class Server:
     def count_tokens(self, body):
         prompt = self._format_request("/apply-template", body).get("prompt")
         if not isinstance(prompt, str) or body["messages"][0]["content"] not in prompt:
-            raise ValueError("Template omitted or changed the incident log")
+            raise ValueError("Template omitted or changed the input")
+        if self.plan.get("thinking_case"):
+            effort = self.plan["effort"]
+            start = f"<|im_start|>system\nReasoning effort is set to {effort}."
+            end = "<|im_start|>assistant\n<think>" + ("</think>" if effort == "off" else "")
+            if not prompt.startswith(start) or not prompt.rstrip().endswith(end):
+                raise RuntimeError(f"Unverified {effort} reasoning template. No chat sent")
         tokens = self._format_request("/tokenize", {
             "content": prompt, "add_special": True, "parse_special": True,
         }).get("tokens")
@@ -267,8 +273,12 @@ class Server:
             raise RuntimeError("Unexpected GPU layer count. Inspect server.log")
         if not re.search(r"per_layer_token_embd.*lazy read enabled", logs):
             raise RuntimeError("Lazy embedding reads unverified")
-        if "fixed_records" in self.plan:
-            if not re.search(r"chat template, thinking = 0\b", logs):
+        if "fixed_records" in self.plan or self.plan.get("thinking_case"):
+            if self.plan.get("thinking_case"):
+                expected = "1" if self.plan["effort"] == "low" else "0"
+                if re.findall(r"chat template, thinking = (\d+)\b", logs) != [expected]:
+                    raise RuntimeError("Unexpected thinking mode in worker log")
+            elif not re.search(r"chat template, thinking = 0\b", logs):
                 raise RuntimeError("Thinking-off template unverified")
             if (not re.search(r"per_layer_token_embd\.weight \(size = 13428 MiB\) lazy read enabled", logs)
                     or "13428.04" not in mapped or int(layers[2]) != 42):

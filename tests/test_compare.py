@@ -71,7 +71,15 @@ class Comparison(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "16K source"):
                 compare.references()
 
-    def simulate(self, fault=None, five=True, *, placement=False, candidate=None, confirm=False, backend=False, mtp=False):
+    def simulate(self, fault=None, five=True, *, placement=False, candidate=None, confirm=False,
+                 backend=False, mtp=False, tasks=False, prose=False, thinking=False):
+        tasks = tasks or prose
+        mtp = mtp or tasks or thinking
+        order = profile.MTP_ORDER + profile.MTP_ORDER[::-1] if tasks else profile.MTP_ORDER
+        if prose:
+            order = profile.MTP_ORDER[::-1]
+        if thinking:
+            order = (2,) * 6
         layer = Path(next(iter(self.plan["gguf_sha256"])))
         if not layer.exists():
             layer.parent.mkdir()
@@ -80,9 +88,12 @@ class Comparison(unittest.TestCase):
         calls, starts, requests, exits = [], [], [], []
         data = workload.prepare(self.plan, lambda _: 12292)
         fixtures = []
-        if confirm or backend or mtp:
+        if thinking:
+            fixtures = [compare.quality.prepare(plan, lambda _: 217) for plan in compare.quality.plans()]
+        elif confirm or backend or mtp:
             suite = compare.mtp if mtp else compare.backend if backend else compare.confirmation
-            for plan in suite.plans():
+            cases = suite.plans("prose-v2") if prose else suite.task_plans() if tasks else suite.plans()
+            for plan in cases:
                 fixtures.append(workload.prepare(plan, lambda _: plan["target_prompt_tokens"] + 20))
         current = {}
         gpu_layers = []
@@ -112,7 +123,8 @@ class Comparison(unittest.TestCase):
             if fault != "split":
                 log = log.replace("35/42", f"{layers}/42")
             log += f"n_slots = 1, n_ctx_slot = {context}\n"
-            log += f"chat template, thinking = {int(fault == 'thinking')}\n"
+            active = args[args.index("--reasoning") + 1] == "on"
+            log += f"chat template, thinking = {int(active or fault == 'thinking')}\n"
             if backend or mtp:
                 device = "ROCm0" if mtp else profile.BACKEND_ORDER[len(starts)-1]
                 self.assertEqual(args[args.index("--device") + 1], device)
@@ -125,7 +137,7 @@ class Comparison(unittest.TestCase):
                 log += f"{device} KV buffer size = 76.50 MiB\n"
                 log += "K (q8_0): 170 MiB, V (q8_0): 170 MiB\n" * 2
             if mtp:
-                depth = profile.MTP_ORDER[len(starts) - 1]
+                depth = order[len(starts) - 1]
                 self.assertEqual(args[args.index("--spec-type")+1], "draft-mtp" if depth else "none")
                 log += "qwen4exp.nextn_predict_layers u32 = 1\n"
                 if depth and fault != "no-mtp":
@@ -158,6 +170,13 @@ class Comparison(unittest.TestCase):
         def post(method, path, body, headers):
             if path == "/apply-template":
                 current["response"] = {"prompt": data["body"]["messages"][0]["content"]}
+                if thinking:
+                    effort = compare.quality.ORDER[len(starts)-1]
+                    if fault == "wrong-template" and effort == "low":
+                        effort = "high"
+                    prefix = f"<|im_start|>system\nReasoning effort is set to {effort}.<|im_end|>\n"
+                    suffix = "<|im_start|>assistant\n<think>" + ("</think>" if effort == "off" else "")
+                    current["response"]["prompt"] = prefix + current["response"]["prompt"] + suffix
             elif path == "/tokenize":
                 count = data["prompt_tokens"] + int(fault == "mismatch" and len(starts) == 2)
                 current["response"] = {"tokens": [5] * count}
@@ -169,9 +188,23 @@ class Comparison(unittest.TestCase):
             if current["response"] is None:
                 bad = len(requests) == 2 and fault == "wrong"
                 drafting = None
-                if mtp and profile.MTP_ORDER[len(starts) - 1] and fault != "no-count":
+                if mtp and order[len(starts) - 1] and fault != "no-count":
                     drafting = dict(draft_n=400, draft_n_accepted=270)
-                return stream(drafting=drafting, delta={"content": "[]" if bad else json.dumps(data["expected"])},
+                text = json.dumps(data["expected"])
+                if tasks:
+                    template = ('assert lookup("{id}") == ("{service}", "{team}", {minutes}, "{action}")'
+                                if len(starts) <= 6 and not prose else
+                                "{id} Team {team} restored {service} after {minutes} minutes using {action}.")
+                    text = "\n".join(template.format(**row) for row in data["expected"])
+                    if prose:
+                        text = text.replace("using rollback", "using rolling back")
+                    bad |= fault == "bad-prose" and len(starts) == 7
+                delta = {"content": "[]" if bad else text}
+                if thinking and compare.quality.ORDER[len(starts)-1] == "low" and fault != "no-reasoning":
+                    delta["reasoning_content"] = "PRIVATE_TEST_MARKER"
+                if thinking and not fault and len(starts) == 1:
+                    delta["content"] = json.dumps(dict(data["expected"], final_stock=999))
+                return stream(drafting=drafting, delta=delta,
                               prompt=data["prompt_tokens"], generated=358, cache=None if fault == "cache" else 0)
             reply = io.BytesIO(json.dumps(current["response"]).encode())
             reply.status = 200
@@ -194,7 +227,11 @@ class Comparison(unittest.TestCase):
             if backend:
                 args = ["backend", "--run-six"]
             if mtp:
-                args = ["mtp", "--run-six"]
+                args = ["mtp-tasks", "--run-twelve"] if tasks else ["mtp", "--run-six"]
+            if prose:
+                args = ["mtp-prose", "--run-six"]
+            if thinking:
+                args = ["thinking", "--run-six"]
             if candidate is not None:
                 args.extend(["--candidate", str(candidate)])
             old = set((self.root / "smoke").glob(args[0] + "-*.json"))
@@ -202,17 +239,38 @@ class Comparison(unittest.TestCase):
         self.assertEqual(code, int(fault is not None))
         self.assertEqual(starts, exits)
         self.assertEqual(starts, calls)
-        blocked = fault in ("thinking", "warning", "split", "mismatch", "fallback", "residency", "no-mtp", "draft-kv")
+        blocked = fault in ("thinking", "warning", "split", "mismatch", "fallback", "residency", "no-mtp",
+                            "draft-kv", "wrong-template")
         expected = fixtures if confirm or backend or mtp else [data] * len(starts)
         self.assertEqual(requests, [f["body"] for f in expected[:len(starts) - int(blocked)]])
         batch, = set((self.root / "smoke").glob(args[0] + "-*.json")) - old
         summary = json.loads(batch.read_text())
-        self.assertEqual(summary["status"], "stopped" if fault else "passed")
+        self.assertEqual(summary["status"], "stopped" if fault else "completed" if thinking else "passed")
         self.assertEqual(len(summary["runs"]), len(starts))
+        if thinking:
+            if not fault:
+                self.assertEqual(summary["screening"]["off"]["exact"], 2)
+                self.assertEqual(summary["screening"]["off"]["fields"], 11)
+                self.assertEqual(summary["screening"]["low"]["exact"], 3)
+                for path in (self.root / "smoke").rglob("*"):
+                    if path.is_file():
+                        self.assertNotIn(b"PRIVATE_TEST_MARKER", path.read_bytes())
+            return calls
         if mtp:
             self.assertEqual(gpu_layers, [37] * len(starts))
             self.assertEqual("screening" in summary, not fault)
-            if not fault:
+            if tasks and not fault:
+                self.assertEqual(set(summary["screening"]), {"prose-v2"} if prose else {"code", "prose"})
+                if prose:
+                    self.assertLess(sum(r["literal_records"] for r in summary["runs"]), 72)
+                    self.assertEqual(summary["reviewed_stop"], "reviewed")
+                for style, screen in summary["screening"].items():
+                    self.assertEqual(screen["identical_pairs"], 3)
+                    self.assertEqual(screen["acceptance_pct"], 67.5)
+                    rows = [r for r in summary["runs"] if r["output_style"] == style]
+                    rows[0]["answer_sha256"] = "different"
+                    self.assertIn("differing", compare.mtp.evaluate(rows, style)["decision"])
+            elif not fault:
                 self.assertEqual(summary["screening"]["acceptance_pct"], 67.5)
             if fault == "no-count":
                 self.assertEqual(summary["runs"][-1]["release"], "verified")
@@ -239,6 +297,68 @@ class Comparison(unittest.TestCase):
                     self.assertEqual(set(summary["screening"]["by_layer"]), {"35", "37"})
         return calls
 
+    def test_thinking_batch_and_stops(self):
+        reviewed = Path("v1"), Path("v2")
+        with patch.object(compare.mtp, "task_source", return_value=("mtp-test", {})), \
+                patch.object(evidence, "thinking_prerequisites", return_value=reviewed):
+            self.assertEqual(self.simulate(thinking=True), [32768] * 6)
+            for fault, count in (("wrong-template", 2), ("no-reasoning", 2), ("warning", 2),
+                                 ("no-mtp", 1), ("residency", 1), ("thinking", 1)):
+                with self.subTest(fault=fault), patch.object(self, "root", self.root / fault), \
+                        patch.object(evidence, "ROOT", self.root):
+                    self.assertEqual(self.simulate(fault, thinking=True), [32768] * count)
+
+    def test_six_serial_prose_chats_and_stops(self):
+        sources = {seed: f"prior-{seed}" for seed in profile.CONFIRMATION_CASES[0][2]}
+        with patch.object(compare.mtp, "task_source", return_value=("mtp-test", sources)), \
+                patch.object(evidence, "reviewed_prose_stop", return_value=Path("reviewed")):
+            self.assertEqual(self.simulate(prose=True), [32768] * 6)
+            for fault, count in (("no-count", 1), ("wrong", 2), ("mismatch", 2), ("warning", 2)):
+                with self.subTest(fault=fault), patch.object(self, "root", self.root / fault), \
+                        patch.object(evidence, "ROOT", self.root):
+                    self.assertEqual(self.simulate(fault, prose=True), [32768] * count)
+
+    def test_twelve_serial_task_chats_and_stops(self):
+        sources = {seed: f"prior-{seed}" for seed in profile.CONFIRMATION_CASES[0][2]}
+        with patch.object(compare.mtp, "task_source", return_value=("mtp-test", sources)):
+            self.assertEqual(self.simulate(tasks=True), [32768] * 12)
+            for fault, count in (("bad-prose", 7), ("wrong", 2), ("mismatch", 2), ("warning", 2)):
+                with self.subTest(fault=fault), patch.object(self, "root", self.root / fault), \
+                        patch.object(evidence, "ROOT", self.root):
+                    self.assertEqual(self.simulate(fault, tasks=True), [32768] * count)
+
+    def set_fixture_timings(self, kind, seconds):
+        # A simulated GPU comparison should not depend on host thread scheduling.
+        summary, = (self.root / "smoke").glob(kind + "-*.json")
+        batch = json.loads(summary.read_text())
+        for path, row in zip(evidence.runs(), batch["runs"], strict=True):
+            result = json.loads((path / "result.json").read_text())
+            row["elapsed_s"] = result["response"]["elapsed_s"] = seconds(row)
+            evidence.save(path / "result.json", result)
+        suite = compare.mtp if kind == "mtp" else compare.backend
+        batch["screening"] = suite.evaluate(batch["runs"])
+        evidence.save(summary, batch)
+        return batch["id"]
+
+    def test_task_source_requires_qualifying_json_and_checks_answers(self):
+        controls = [dict(prompt_tokens=24596, run_id="ref")] * 6
+        refs = {32768: "source-32768"}
+        with patch.object(compare.mtp, "controls", return_value=("backend-test", controls)):
+            with self.assertRaises(RuntimeError):
+                compare.mtp.task_source(refs)
+            self.simulate(mtp=True)
+            self.set_fixture_timings("mtp", lambda row: 10)
+            with self.assertRaisesRegex(RuntimeError, "did not qualify"):
+                compare.mtp.task_source(refs)
+            batch = self.set_fixture_timings("mtp", lambda row: 9 if row["draft_max"] else 10)
+            self.assertEqual(compare.mtp.task_source(refs)[0], batch)
+            path = evidence.runs()[-1]
+            result = json.loads((path / "result.json").read_text())
+            result["response"]["answer"] = "[]"
+            evidence.save(path / "result.json", result)
+            with self.assertRaisesRegex(RuntimeError, "Inconsistent JSON"):
+                compare.mtp.task_source(refs)
+
     def test_six_serial_mtp_chats(self):
         controls = [dict(prompt_tokens=24596, run_id="ref")] * 6
         with patch.object(compare.mtp, "controls", return_value=("backend-test", controls)):
@@ -260,6 +380,7 @@ class Comparison(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 compare.mtp.controls(refs)
             self.simulate(backend=True)
+            self.set_fixture_timings("backend", lambda row: 9 if row["device"] == "ROCm0" else 10)
             batch, rows = compare.mtp.controls(refs)
             self.assertTrue(batch.startswith("backend-"))
             self.assertEqual([r["device"] for r in rows], ["ROCm0"] * 6)

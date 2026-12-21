@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-20 · Step B complete.** Keep standalone llama.cpp on ROCm with 37 GPU layers for 32K experiments. The earlier 128K retrieval error remains unresolved. No further Step A or B run is needed for the next decision. Step C compares embedded multi-token prediction (MTP) with ordinary decoding at 32K. No final default has been selected.
+**2026-12-21 · Move to Phase 4.** English v2 stopped on formatting after one pair with different answers. All three workers released normally. Leave both English failures intact and avoid further tuning to these sentences. Two-token drafting remains a candidate for structured tasks at 32K. Next compare thinking off and low on short, scored questions. Long-document accuracy and the final daily profile remain open.
 
 ## Progress and next decision
 
@@ -12,7 +12,10 @@
 | 3 · Capacity | Short prompts passed at 8K and 16K. Across the standalone short tests 7/7 answers were correct, with 4/5 successful releases. Keep the three prelaunch blocks and earlier 16K recovery timeout in the record. Then 5/5 increasing-input and 5/5 fixed-input requests passed with verified release. These share the same 12 targets. |
 | 3 · Placement | Two six-request screens passed. The [confirmation](#placement-test-and-remaining-plan) verified 37 at 32K. One retrieval error ended the 128K series early. |
 | 3 · Backend | ROCm won 3/3 pairs at 32K. Both backends passed accuracy and recovery checks. |
-| Next · Drafting | Compare MTP off and up to two draft tokens on the same structured requests. |
+| 3 · Drafting | MTP won 3/3 JSON pairs with identical answers, faster generation and a slightly later first token. |
+| 3 · Python and English | Python assertions were identical and 10.32% faster by median request time with MTP. Only one English pair finished before a scoring failure. |
+| 3 · English v2 | One completed pair had different wording. The next answer copied the source rows. No speed recommendation for prose. |
+| Next · Phase 4 | Compare off and low thinking with the same three application tasks and 2,048-token generation budget. |
 
 ## Local evidence
 
@@ -123,18 +126,77 @@ ROCm saved 6.67, 7.13 and 6.80 s per pair. Its median request took 23.2% less ti
 
 All six exited zero and verified release in 3.26–4.01 s. No monitoring warnings, swap growth, memory PSI full avg10, SVM errors or new fatal diagnostics. The integrated display boot advisory was unchanged. Both backends logged the fused top-k fallback. The cap setting remained 272 W. Sampled prompt power exceeded it in 7/42 ROCm and 9/59 Vulkan samples, peaking at 297 and 315 W respectively. No decode samples exceeded it (0/24 and 0/28). Sample means before and after first text were 241/153 W on ROCm and 193/90 W on Vulkan. These sparse readings do not establish energy per request or why peaks exceeded the configured cap.
 
-### Next · Step C at 32K
+### Step C · JSON drafting results
 
-Run `PYTHONPATH=src python3 -B -m llmbench mtp --run-six` once. The [Step C protocol](protocol.md#step-c--embedded-drafting-at-32k) holds the three inputs fixed. The installed server advertises `draft-mtp`, draft length and draft K/V options. The GGUF logs show one NextN prediction block, ignored in Step B. No additional weights are needed for this trial. Hardware viability, actual draft counts and benefit are still unknown. The offline preview and 121 tests passed. A read-only replay verified the six Step B prerequisites, all regenerated inputs and the three undrafted ROCm log checks. No new inference ran during implementation.
+The owner ran `mtp-7a1f0dea36be4ab0b9eee642e17fc453` on 2026-12-20. The six [evidence rows](evidence.csv) record the installed Q4_K_M weights, ROCm0, 37/42 split, q8_0 KV, 32,768 context, greedy decoding and thinking off. The manifests recorded base `f5a0c50` with local changes. Their source hashes match the benchmark files at `14c75e7`. Rechecked the Step B controls, plans, prompts, answer keys, counts, worker placements, draft logs, power samples and exits. All six responses stopped normally with zero prompt reuse, 12/12 records correct each and identical text within each pair (36 distinct targets, 72 record checks).
 
-1. **Drafting.** Review acceptance, memory, generation speed and total request time. Consider code and prose separately after verifying that drafting works with the installed build. Keep the original Ollama profile stopped. A future Ollama handoff needs independently verified equivalent controls and a live service test.
+| Seed | Input / output tokens | Off, s | MTP 2, s | Saved, s | Accepted / proposed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 84101 | 24,608 / 355 | 22.436 | 19.965 | 2.471 | 214 / 280 |
+| 84102 | 24,626 / 358 | 22.572 | 20.122 | 2.450 | 213 / 288 |
+| 84103 | 24,598 / 356 | 22.444 | 20.046 | 2.399 | 213 / 284 |
+
+| Metric | MTP off | Up to two draft tokens |
+| --- | ---: | ---: |
+| Median request time, s | 22.44 | 20.05 |
+| Median first visible text, s | 14.32 | 14.94 |
+| Median prompt / generation, tokens/s | 1,720 / 43.58 | 1,649 / 69.45 |
+| Median load / launch to answer end, s | 2.92 / 27.37 | 2.93 / 24.98 |
+| Minimum free VRAM / available RAM, GiB | 5.50 / 26.94 | 4.49 / 26.77 |
+| Peak CPU / GPU junction, °C | 62.9 / 77 | 63.4 / 79 |
+
+The model accepted 640/852 proposed tokens (75.12%). Generation sped up 59.35% and median decode time fell from 8.15 to 5.10 s. Initial processing slowed slightly and first text arrived about 0.63 s later. The full request still saved 2.40 s at the median and met the [screening criterion](protocol.md#step-c--embedded-drafting-at-32k). The GPU model buffer grew from 17,502.54 to 18,033.82 MiB and the draft context added 42.5 MiB of logged GPU KV buffers. Total minimum free VRAM fell by 1.01 GiB. With drafting there was about 1.49 GiB above the 3 GiB stop at the lowest sample.
+
+Six workers exited zero and verified recovery in 3.21–3.81 s. No monitoring warnings, swap growth, memory PSI full avg10, SVM errors or new fatal diagnostics. The integrated display boot advisory was unchanged. With the configured 272 W cap unchanged, 10/42 ordinary and 15/42 drafting prompt power samples were higher, peaking at 315 and 307 W respectively. No decode samples exceeded it. Mean power before and after first text was 241/153 W without drafting and 256/137 W with drafting. These samples do not establish energy consumption per request.
+
+### Step C · Python passed and English stopped
+
+The owner ran `mtp-tasks-bbcf45285b2545d89f364219ca063718` at base `14c75e7` with local changes. Verified all nine [attempts](evidence.csv) against the source hashes at review, regenerated manifests and prompts, rescored answers, worker logs, draft counters, power samples and exits. All evaluated the complete input without reuse. Eight passed, one failed on content and three never ran. All nine completed normally at the server, exited zero and verified release in 3.11–4.01 s. The entire batch remains stopped.
+
+**Python lookup assertions.** All six requests scored 12/12 with identical text in each pair. The three seeds used 24,638, 24,656 and 24,628 input tokens and generated 339, 342 and 340 tokens respectively. Two-token drafting won 3/3 pairs by 3.17, 2.21 and 2.19 s. It accepted 619/800 proposals (77.38%) and met the [prespecified criteria](protocol.md#step-c--python-and-english-output). This supports drafting for the constrained assertion task. No generated code was executed and general programming performance remains unknown.
+
+| Three runs per mode | Off | MTP 2 |
+| --- | ---: | ---: |
+| Median request time (range), s | 22.02 (21.94–22.83) | 19.75 (19.66–19.81) |
+| Median first visible text, s | 14.36 | 14.92 |
+| Median prompt / generation, tokens/s | 1,718 / 44.46 | 1,653 / 70.20 |
+| Median load / launch to answer end, s | 1.96 / 25.99 | 2.96 / 24.72 |
+| Minimum free VRAM, GiB | 5.15 | 4.14 |
+
+**English.** Seed 84101 used 24,628 input tokens. MTP on took 20.57 s (389 output tokens, 69.23 tokens/s, 240/298 proposals accepted) and off took 23.09 s (388 tokens, 44.22 tokens/s). Both passed the marker checks. Sentence six described the same connectivity problem with different wording. Identical-output and three-pair requirements were unmet. No English recommendation follows.
+
+On seed 84102, run `6258fa12` evaluated 24,646 tokens with MTP off and generated 392 tokens in a 23.25 s request. All 12 lines corresponded to the right IDs, services, teams, times and recovery actions. All 12 used inflected verbs such as “rotating” and “rolling back” where the prompt explicitly asked for “rotate” and “rollback”. The original literal score remains 0/12. The prompt asked for both free phrasing and exact labels. A separate offline diagnostic with the new action list recognized all 36 markers across the three English outputs, including 24 literal matches. This does not convert the failure to a pass or complete the missing comparisons.
+
+**Resources.** Minimum available RAM was 26.92 GiB and minimum free VRAM was 4.14 GiB. CPU and GPU junction peaks were 64.4 and 82 °C. There was no swap growth, full memory PSI avg10, watchdog warning or fatal diagnostic. Three nonfatal AMDGPU workqueue CPU-time notices appeared in the Python block. The configured cap remained 272 W. Sampled power exceeded it on 32/126 prompt samples and 0/62 decode samples, with a 308 W peak. The ninth worker recovered in 3.51 s.
+
+### Step C · English v2 results
+
+The owner ran `mtp-prose-60a001b7432249fe85748987443615af` with local changes on base `14c75e7`. Verified the three [attempts](evidence.csv) against their source hashes at review, regenerated prompts, answer keys, previous controls, logs, draft counts, watchdog samples and exits. Three of six requests ran. Two passed all 12 marker checks and one failed the [one-sentence requirement](protocol.md#step-c--english-v2). All three had thinking off, evaluated the entire prompt with zero cache reuse and ended normally at the server.
+
+| Seed | Drafting | Input / output tokens | First text, s | Request, s | Output tokens/s | Marker checks |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 84101 | 2 | 24,690 / 381 | 14.97 | 20.27 | 71.74 | 12/12 |
+| 84101 | Off | 24,690 / 360 | 14.37 | 22.47 | 44.35 | 12/12 |
+| 84102 | Off | 24,708 / 392 | 14.41 | 23.29 | 44.04 | 0/12 |
+
+The single pair completed 2.20 s sooner with drafting, which accepted 233/296 proposed tokens (78.72%). First text took 0.60 s longer. The drafted answer contained 21 extra tokens and all 12 lines differed in wording. This misses the three identical-pair requirement. Leave prose performance inconclusive. The JSON and Python findings stand for their respective tasks.
+
+For `ffe2231f`, the 12 output lines matched the 12 requested source rows byte for byte and in order. Each included the incident description, a separate recovery sentence and an action label. The extra periods violated the one-sentence contract. The literal-record count requires a valid sentence too, so it was zero despite the literal action names. This is a format failure with successful retrieval. It occurred with MTP off. No matching drafted request ran for this seed.
+
+All workers exited zero and verified release in 3.31–3.51 s. Minimum free VRAM was 4.12 GiB with MTP and 5.13 GiB without. Minimum available RAM was 26.99 GiB. No swap growth, watchdog warning or fatal diagnostic. Peak full PSI avg10 was 0.13%, CPU 64.75 °C and GPU junction 78 °C. One nonfatal AMDGPU workqueue CPU-time notice appeared. With the cap set to 272 W, 12/42 prompt samples and 0/23 decode samples were higher, peaking at 303 W.
+
+### Next · Phase 4 thinking pilot
+
+Run `PYTHONPATH=src python3 -B -m llmbench thinking --run-six` once. The [pilot](protocol.md#phase-4--thinking-pilot) changes only the effort setting within each short question pair. The installed GGUF Jinja template accepts off, low, high and xhigh, with high as the enabled default. The bundled server advertises reasoning controls and a separate reasoning stream. These are local template and CLI observations. Live low-effort behavior is unverified. All 140 offline tests passed. The preview, both reviewed histories, prior controls, matching user questions and independent answer keys were verified without inference. The prompt budget, format scoring and new data are independent of the earlier long-input performance screens.
+
+1. **Thinking.** Review exact answers, partial field matches, total tokens and time to visible output before choosing further budget or quality tests. Keep the original Ollama profile stopped. A future Ollama handoff needs independently verified equivalent controls and a live service test.
 2. **Long inputs.** Revisit the 128K content failure during quality work only if long-document accuracy is required. A matched comparison on the same failing case would be needed to investigate placement sensitivity.
 3. **Phase 4 · Quality and budget.** Compare thinking off and the lowest verified effort at identical budgets on scored multi-step, code, structured output and retrieval tasks. Then vary output allowance and measure truncation, quality and time to usable text. Verify the controls on the chosen engine.
 4. **Phase 5 · Confirmation.** Freeze a candidate and test unseen records, repeated cold and warm runs, and a monitored 10-minute normal desktop session. Extend only after review. Publish a machine-readable profile and standalone AI-Context.md only for a validated execution path, with measured limits and unknowns.
 
 ### What the installed model uses
 
-The [Qwen model card](https://huggingface.co/Qwen/Qwen4-35B-A3B) distinguishes the 35B mixture of experts (about 3B active per token), an additional 20B n-gram lookup table and a 2B multi-token prediction module (MTP). We use the installed quantized Q4_K_M text model. The 35/42 layer count describes GPU placement. The remaining layers still participate on the CPU. The worker uses no vision projector and speculative decoding is disabled.
+The [Qwen model card](https://huggingface.co/Qwen/Qwen4-35B-A3B) distinguishes the 35B mixture of experts (about 3B active per token), an additional 20B n-gram lookup table and a 2B multi-token prediction module (MTP). We use the installed quantized Q4_K_M text model. The 35/42 layer count describes GPU placement. The remaining layers still participate on the CPU. The worker uses no vision projector. Step C explicitly compares speculative decoding off and on.
 
 All five pilot logs show `per_layer_token_embd.weight` with lazy reads enabled. The CPU maps include 13,428.04 MiB (13.11 GiB) for the table and a separate 3,851.49 MiB mapping. The ROCm model buffer is 16,585.56 MiB. File-backed pages can be brought into normal RAM on demand and reclaimed. These mapping sizes do not measure resident RAM. The small chat read deltas above give no evidence that the whole table is reread per request. The q8_0 key and value caches are separate from weight quantization. All five templates logged `thinking = 0` with `--reasoning off` and `enable_thinking=false`, and the responses contained no reasoning events.
 
@@ -143,7 +205,7 @@ All five pilot logs show `per_layer_token_embd.weight` with lazy reads enabled. 
 - The supplied transcript of [the speed comparison](https://www.youtube.com/watch?v=3J3ExNrq1cg) separates drafting and workload type (4–8 min), cache and prompt length (8–12 min), table placement and expert caching (13–17 min), and engines and concurrency (17 min onward). For this PC, measure time to first text and single-request completion separately. Distinguish prompt processing from generation, reused prefixes from fresh inputs and aggregate throughput from one user's latency. Keep lazy table reads. An expert cache changes which expert weights stay on the GPU and needs a separate experiment. The video's cache-kernel results on other GPUs do not establish an AMD KV choice.
 - Two other indexed video descriptions illustrate the problem with headline rates. The [300 tok/s AMD setup](https://www.youtube.com/watch?v=nSEdPAhl05M) attributes that figure to an engine author's code output after a 65K prompt. The [24 GB fit comparison](https://www.youtube.com/watch?v=SvUHE1YhLCg) uses the same GPU with Windows, Ollama 0.40.21, 8K and temperature 0.7. Neither is a matched local run. Only the supplied transcript and public descriptions were available for the video analysis.
 - The [independent RX 7900 XTX study](https://github.com/ggml-org/llama.cpp/discussions/34180) and [raw llama.cpp rows](https://raw.githubusercontent.com/ottoineurope/rx7900xtx-llm-benchmarks/main/runtime-screen.csv) report 58,164 input tokens in a 128K slot, Q4_K_M and q8_0 KV. ROCm processed 2,382 input and 70 output tok/s. Vulkan processed 2,109 input and 93 output tok/s. These are separate from the Ollama rows below. The host used a 7900X, 64 GB, Mint and automatic fitting. Runtime and model hashes are unmatched. The outputs also differed in length. The [32 GB community report](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/discussions/47) used different UD-IQ4_XS weights and MTP. Neither comparison predicts local throughput.
-- [Unsloth's measurements](https://unsloth.ai/docs/models/qwen4) on an RTX 5090 with UD-Q4_K_XL, greedy decoding and thinking off found about 27% higher generation speed on code versus 4% on prose with three draft tokens. Treat the speedup as task dependent. Verify support in our pinned build before testing MTP. It is independent of thinking effort.
+- [Unsloth's measurements](https://unsloth.ai/docs/models/qwen4) on an RTX 5090 with UD-Q4_K_XL, greedy decoding and thinking off found about 27% higher generation speed on code versus 4% on prose with three draft tokens. Treat the speedup as task dependent. The Step C JSON screen verified MTP on the pinned build. It is independent of thinking effort.
 
 The original Ollama resource stops argue against jumping directly to all layers on GPU.
 

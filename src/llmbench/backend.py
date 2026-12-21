@@ -32,12 +32,14 @@ def preview():
                 condition="Require both backends on the RX 7900 XTX. Stop on any warning, failure or uncertain release")
 
 
-def controls(refs):
+def controls(refs, *, prose_review=None):
     """Use only the completed 32K block. Never promote a partial multi-window batch."""
     cases = []
     for path in reversed(evidence.runs()):
         result = json.loads((path / "result.json").read_text())
         if result.get("requested_context") != profile.PLACEMENT_CONTEXT:
+            continue
+        if evidence.reviewed_content(path, prose_review):
             continue
         if result["status"] != "passed" or result["release"] != "verified":
             raise RuntimeError(f"Review stopped 32K attempt {path.name}")

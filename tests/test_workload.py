@@ -86,7 +86,7 @@ class WorkloadTests(unittest.TestCase):
         body = {"messages": [{"role": "user", "content": "record"}]}
         for replies in ([{"prompt": "other"}], [{"prompt": "record"}, {"tokens": [True]}],
                         [{"prompt": "record"}, {"tokens": []}]):
-            server = Mock()
+            server = Mock(plan=self.plan)
             server._format_request.side_effect = replies
             with self.assertRaises(ValueError):
                 llama.Server.count_tokens(server, body)

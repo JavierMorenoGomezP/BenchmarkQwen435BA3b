@@ -136,7 +136,7 @@ The [comparison](docs/protocol.md#fixed-input-comparison) stops at the first fai
 
 #### Final comparison for this desktop (completed through request 9)
 
-The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. Step B is complete and [Step C](#step-c--embedded-drafting-at-32k) is next. The original command below is retained for reproducibility.
+The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. The JSON and Python comparisons are complete. The [thinking pilot](#phase-4--thinking-pilot) is next. The original command below is retained for reproducibility.
 
 The 37-layer candidate passed the short comparison. Preview the final placement batch offline with `PYTHONPATH=src python3 -B -m llmbench confirm`. Close unnecessary programs, leave Ollama idle, then run this once from a terminal.
 
@@ -187,6 +187,49 @@ PYTHONPATH=src python3 -B -m llmbench mtp --run-six
 ```
 
 Allow roughly 4–7 minutes including the first integrity scan, with a 20-minute overall limit. One worker runs at a time. The first fault, warning, unverified drafting mode, incorrect answer or uncertain release stops the batch. Press Ctrl+C once and wait for cleanup to interrupt. The console prints the result. Keep `.local/smoke/mtp-<id>.json` and the linked run folders after any stop or reboot. Review partial evidence before another run. There is no automatic retry.
+
+### Step C · Python and English output
+
+This batch stopped at request nine on English wording. Keep that evidence and use [English v2](#step-c--english-v2) for the next run. The original command is retained for reference.
+
+The [JSON comparison](docs/state.md#step-c--json-drafting-results) passed. The [original task test](docs/protocol.md#step-c--python-and-english-output) repeats the drafting comparison on Python lookup assertions and English summaries. It checks generated code as text. No generated code runs. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mtp-tasks`.
+
+Close unnecessary applications, leave Ollama idle and run once in a terminal.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench mtp-tasks --run-twelve
+```
+
+Allow roughly 7–10 minutes including the first integrity scan, with a 20-minute overall limit. The command runs three matched pairs per task, one worker at a time. It stops on the first resource warning, wrong answer, verification failure or uncertain cleanup. Press Ctrl+C once and wait for cleanup to interrupt. Keep `.local/smoke/mtp-tasks-<id>.json` and its linked worker directories after any stop or reboot. Review partial results before any further experiment.
+
+### Step C · English v2
+
+The [saved batch](docs/state.md#step-c--english-v2-results) stopped on formatting with verified release. Keep it for review. The next command is in [Phase 4](#phase-4--thinking-pilot).
+
+The [six new requests](docs/protocol.md#step-c--english-v2) compare two-token drafting and ordinary decoding on English summaries. The prompt now lists accepted verb forms. The original strict score remains recorded. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mtp-prose`.
+
+Close unnecessary applications, leave Ollama idle and run once in a terminal.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench mtp-prose --run-six
+```
+
+Allow roughly 5–7 minutes including the first integrity scan. The overall limit is 20 minutes. The command checks the reviewed stop and refuses changed or newer history. A warning, wrong answer, failed verification or uncertain release ends the batch. Press Ctrl+C once and wait for cleanup to interrupt. Keep `.local/smoke/mtp-prose-<id>.json` and the linked run folders after any stop or reboot. Review partial results before further testing.
+
+### Phase 4 · Thinking pilot
+
+The [thinking comparison](docs/protocol.md#phase-4--thinking-pilot) uses three short paired tasks, a 32K worker, MTP depth two and a 2,048-token budget shared by reasoning and the answer. Preview offline with `PYTHONPATH=src python3 -B -m llmbench thinking`.
+
+Close unnecessary applications, leave Ollama idle and run once in a terminal.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench thinking --run-six
+```
+
+Allow roughly 3–7 minutes, including the first integrity scan, with a 20-minute overall limit. Low-effort timing has not yet been measured. Completed answers receive scores even when wrong. The first operational fault, warning, truncation, missing answer or uncertain release ends the batch. Press Ctrl+C once and wait for cleanup to interrupt. Keep `.local/smoke/thinking-<id>.json` and the linked run folders after any stop or reboot. Do not retry before review.
 
 ### Review
 

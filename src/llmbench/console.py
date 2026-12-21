@@ -74,7 +74,15 @@ def workload_details(data):
         disk = f"  |  {reads / GIB:.2f} GiB storage reads" if reads is not None else ""
         print(f"Checks  {preflight_s:.2f} s{disk}")
     response = data.get("response") or {}
+    if "fields_correct" in response:
+        print(f"Score   {response['fields_correct']}/{response['fields_total']} fields  |  "
+              f"{response['generation_tokens']} generated tokens including reasoning")
+        if response.get("first_visible_s") is not None:
+            print(f"Text    {response['first_visible_s']:.2f} s to first visible answer")
     if "records_correct" in response:
+        if "literal_records" in response:
+            print(f"Prose   {response['records_correct']}/{response['records_total']} marker checks passed"
+                  f"  |  {response['literal_records']} with literal action labels")
         print(f"Tokens  {response['prompt_tokens']:,} input  |  {response['generation_tokens']:,} output"
               f"  |  {response['records_correct']}/{response['records_total']} records correct")
         timings = []

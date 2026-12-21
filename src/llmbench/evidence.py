@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from . import console, desktop, monitor
+from . import console, desktop, monitor, profile
 
 ROOT = Path(".local")
 RESOLUTION_SECONDS = 60
@@ -53,7 +53,44 @@ def runs():
     return sorted(history, key=lambda path: path.name)
 
 
-def passing_smoke(plan, *, scaling=False):
+def _reviewed_stop(paths, batch_id, fingerprint, style, count):
+    """Identify only a pinned, reviewed content failure with verified cleanup."""
+    directory = ROOT / "smoke"
+    raw = (directory / (batch_id + ".json")).read_bytes()
+    batch = json.loads(raw)
+    if (batch["id"] != batch_id or batch["status"] != "stopped" or len(paths) != count
+            or [r["run_id"] for r in batch["runs"]] != [p.name for p in paths]):
+        raise RuntimeError("Expected the reviewed batch. Inspect newer activity before testing")
+    digest = hashlib.sha256(raw)
+    for path in paths:
+        for name in ("manifest.json", "inventory.json", "result.json", "workload.json", "events.jsonl", "server.log"):
+            digest.update(hashlib.sha256((path / name).read_bytes()).digest())
+    last = json.loads((paths[-1] / "result.json").read_text())
+    if (digest.hexdigest() != fingerprint or last["status"] != "failed"
+            or last["release"] != "verified" or last["output_style"] != style
+            or last["reason"] != "RuntimeError: Incident handoff did not match the requested records"):
+        raise RuntimeError("Unverified prose stop or changed evidence")
+    return paths[-1]
+
+
+def reviewed_prose_stop():
+    return _reviewed_stop(runs()[-9:], profile.PROSE_REVIEW_BATCH, profile.PROSE_REVIEW_SHA256, "prose", 9)
+
+
+def thinking_prerequisites():
+    paths = runs()[-12:]
+    first = _reviewed_stop(paths[:9], profile.PROSE_REVIEW_BATCH, profile.PROSE_REVIEW_SHA256, "prose", 9)
+    last = _reviewed_stop(paths[9:], profile.ENGLISH_REVIEW_BATCH, profile.ENGLISH_REVIEW_SHA256, "prose-v2", 3)
+    return first, last
+
+
+def reviewed_content(path, review):
+    if isinstance(review, tuple):
+        return path in review and review == thinking_prerequisites()
+    return path == review and path == reviewed_prose_stop()
+
+
+def passing_smoke(plan, *, scaling=False, prose_review=None):
     """Find matching evidence for the next manual test under the run lock."""
     repeat = plan.get("experiment") == "repeatability"
     workload = plan.get("experiment") == "workload"
@@ -63,6 +100,8 @@ def passing_smoke(plan, *, scaling=False):
     for path in reversed(runs()):
         result = json.loads((path / "result.json").read_text())
         if allocation and result.get("requested_context") != plan["context"]:
+            continue
+        if scaling and reviewed_content(path, prose_review):
             continue
         if scaling and latest and (result.get("status") != "passed" or result.get("release") != "verified"):
             raise RuntimeError(f"Review {path.name}. Latest attempt at {plan['context']} tokens failed")

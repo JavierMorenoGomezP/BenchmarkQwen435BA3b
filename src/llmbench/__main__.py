@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from . import backend, compare, confirmation, console, desktop, evidence, llama, monitor, mtp, ollama, placement, smoke
+from . import backend, compare, confirmation, console, desktop, evidence, llama, monitor, mtp, ollama, placement, quality, smoke
 from .profile import (ALLOCATION_CONTEXTS, CONTEXT, PLACEMENT_CANDIDATES, WORKLOAD_CONTEXTS, llama_preview,
                       repeat_preview, smoke_preview, workload_preview)
 
@@ -78,7 +78,8 @@ def interrupt(signum, frame):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Local Qwen 4 benchmark", allow_abbrev=False)
     parser.add_argument("action", choices=("dry-run", "preflight", "smoke", "repeat", "workload",
-                                          "compare", "placement", "confirm", "backend", "mtp", "review"))
+                                          "compare", "placement", "confirm", "backend", "mtp", "mtp-tasks",
+                                          "mtp-prose", "thinking", "review"))
     parser.add_argument("--engine", choices=("ollama", "llama.cpp"))
     parser.add_argument("--weights", choices=("installed", "ud-iq4-xs"),
                         help="Standalone weights (default: installed Ollama Q4_K_M)")
@@ -88,8 +89,8 @@ def main(argv=None):
     parser.add_argument("--run-five", action="store_true", help="Authorize five fixed-input windows (compare only)")
     parser.add_argument("--candidate", type=int, choices=PLACEMENT_CANDIDATES,
                         help="GPU layers to compare with 35 (placement only, default 36)")
-    parser.add_argument("--run-six", action="store_true", help="Authorize three placement, backend or MTP pairs")
-    parser.add_argument("--run-twelve", action="store_true", help="Authorize six final placement pairs (confirm only)")
+    parser.add_argument("--run-six", action="store_true", help="Authorize three placement, backend, MTP or thinking pairs")
+    parser.add_argument("--run-twelve", action="store_true", help="Authorize six pairs for confirm or mtp-tasks")
     parser.add_argument("--run-three", action="store_true",
                         help="Authorize the three-request repeatability test (repeat only)")
     parser.add_argument("--resolve", action="store_true",
@@ -98,18 +99,24 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.run_five and args.action != "compare":
         parser.error("--run-five applies only to compare")
-    if args.run_six and args.action not in ("placement", "backend", "mtp"):
-        parser.error("--run-six applies only to placement, backend and mtp")
+    if args.run_six and args.action not in ("placement", "backend", "mtp", "mtp-prose", "thinking"):
+        parser.error("--run-six applies only to placement, backend, mtp, mtp-prose and thinking")
     if args.candidate is not None and args.action != "placement":
         parser.error("--candidate applies only to placement")
-    if args.run_twelve and args.action != "confirm":
-        parser.error("--run-twelve applies only to confirm")
-    if args.action in ("placement", "confirm", "backend", "mtp"):
+    if args.run_twelve and args.action not in ("confirm", "mtp-tasks"):
+        parser.error("--run-twelve applies only to confirm and mtp-tasks")
+    if args.action in ("placement", "confirm", "backend", "mtp", "mtp-tasks", "mtp-prose", "thinking"):
         if (args.engine == "ollama" or args.weights == "ud-iq4-xs" or args.context is not None
                 or args.resolve or args.run_once or args.run_three):
             parser.error(f"{args.action} requires the fixed llama.cpp plan and installed weights")
         if not (args.run_six or args.run_twelve):
-            if args.action == "mtp":
+            if args.action == "thinking":
+                preview = quality.preview()
+            elif args.action == "mtp-prose":
+                preview = mtp.prose_preview()
+            elif args.action == "mtp-tasks":
+                preview = mtp.task_preview()
+            elif args.action == "mtp":
                 preview = mtp.preview()
             elif args.action == "backend":
                 preview = backend.preview()
@@ -177,11 +184,18 @@ def main(argv=None):
     def inspect():
         return preflight(args.engine, weights, context=args.context) if args.engine == "llama.cpp" else preflight()
 
-    if args.action in ("smoke", "repeat", "workload", "compare", "placement", "confirm", "backend", "mtp"):
+    if args.action in ("smoke", "repeat", "workload", "compare", "placement", "confirm",
+                       "backend", "mtp", "mtp-tasks", "mtp-prose", "thinking"):
         previous = {sig: signal.signal(sig, interrupt)
                     for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP)}
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
+            if args.action == "thinking":
+                return compare.run(preflight, thinking_test=True)
+            if args.action == "mtp-prose":
+                return compare.run(preflight, prose_test=True)
+            if args.action == "mtp-tasks":
+                return compare.run(preflight, task_test=True)
             if args.action == "mtp":
                 return compare.run(preflight, mtp_test=True)
             if args.action == "backend":

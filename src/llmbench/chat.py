@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from . import ollama, workload
+from . import ollama, quality, workload
 from .profile import CONTEXT, DIGEST, MODEL, OUTPUT, REQUEST_SECONDS
 
 
@@ -108,6 +108,7 @@ def receive_llama(response, plan, stats, start):
     if response.status != 200:
         raise RuntimeError(f"Chat HTTP {response.status}")
     usage, timings = {}, {}
+    visible = ""
     for _ in range(4096):
         line = response.readline(65537)
         if not line or len(line) > 65536:
@@ -127,7 +128,19 @@ def receive_llama(response, plan, stats, start):
                     if key in timings:
                         stats[key] = timings[key]
             if plan.get("experiment") == "workload":
-                stats.update(workload.score(stats["answer"], plan["expected"]))
+                if plan.get("thinking_case"):
+                    if ("<think>" in visible or "</think>" in visible
+                            or stats["reasoning_seen"] != (plan["effort"] == "low")):
+                        stats["unverified_reasoning"] = True
+                    else:
+                        stats["answer"] = visible
+                    stats.update(quality.score(stats["answer"], plan["expected"]))
+                    details = usage.get("completion_tokens_details") or {}
+                    count = details.get("reasoning_tokens")
+                    if type(count) is int and 0 <= count <= stats["generation_tokens"]:
+                        stats["reported_reasoning_tokens"] = count
+                else:
+                    stats.update(workload.score(stats["answer"], plan["expected"], plan.get("output_style", "json")))
                 stats["occupancy_verified"] = (
                     stats["prompt_tokens"] == stats["evaluated_prompt_tokens"] == plan["prompt_tokens"]
                     and stats["cached_tokens"] in (None, 0))
@@ -147,14 +160,20 @@ def receive_llama(response, plan, stats, start):
         delta = choices[0]["delta"]
         if delta.get("tool_calls") or delta.get("function_call"):
             raise ValueError("Unexpected tool request")
-        if delta.get("reasoning_content") or delta.get("reasoning"):
-            stats["reasoning_seen"] = True
+        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+        if reasoning:
+            if not isinstance(reasoning, str):
+                raise ValueError("Invalid reasoning stream")
+            if reasoning.strip() or plan.get("effort") != "low":
+                stats["reasoning_seen"] = True
         content = delta.get("content") or ""
-        if not isinstance(content, str) or len(stats["answer"]) + len(content) > 16384:
+        if not isinstance(content, str) or len(visible) + len(content) > 16384:
             raise ValueError("Invalid visible output")
         if content.strip() and stats["first_visible_s"] is None:
             stats["first_visible_s"] = time.monotonic() - start
-        stats["answer"] += content
+        visible += content
+        if not plan.get("thinking_case"):
+            stats["answer"] = visible
         stats["done_reason"] = choices[0].get("finish_reason")
     raise RuntimeError("Too many stream events")
 

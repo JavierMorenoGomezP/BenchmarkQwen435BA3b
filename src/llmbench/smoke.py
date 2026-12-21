@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from . import console, desktop, evidence, llama, monitor, mtp, workload
+from . import console, desktop, evidence, llama, monitor, mtp, quality, workload
 from .chat import Chat
 from .profile import (ALLOCATION_CONTEXTS, CONTEXT, DIGEST, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
                       WORKLOAD_CONTEXTS, llama_preview, repeat_preview, smoke_preview, workload_preview)
@@ -171,8 +171,11 @@ def worker_sample(server, record, result, phase, *, force=False):
 
 
 def prepare_workload(plan, record, result, watcher, server):
-    print(f"Sizing the incident log for {plan['target_prompt_tokens']:,} input tokens.",
-          file=sys.stderr, flush=True)
+    if plan.get("thinking_case"):
+        print("Checking rendered effort and input size.", file=sys.stderr, flush=True)
+    else:
+        print(f"Sizing the incident log for {plan['target_prompt_tokens']:,} input tokens.",
+              file=sys.stderr, flush=True)
     started = time.monotonic()
     deadline = started + plan["sizing_seconds"]
     prepared = {}
@@ -180,7 +183,8 @@ def prepare_workload(plan, record, result, watcher, server):
 
     def size():
         try:
-            prepared.update(workload.prepare(plan, server.count_tokens))
+            suite = quality if plan.get("thinking_case") else workload
+            prepared.update(suite.prepare(plan, server.count_tokens))
         except Exception as exc:
             errors.append(exc)
 
@@ -207,9 +211,13 @@ def prepare_workload(plan, record, result, watcher, server):
         if ready is not None and packet["monotonic"] >= ready:
             if not server.idle() or server.placement() != result["model"]:
                 raise RuntimeError("Worker changed during prompt sizing")
+            if plan.get("thinking_case"):
+                print(f"Input   {prepared['prompt_tokens']:,} tokens  |  effort {plan['effort']}",
+                      file=sys.stderr, flush=True)
+                return {**plan, **prepared, "case": plan["thinking_case"]}
             print(f"Input   {prepared['prompt_tokens']:,} tokens  |  {prepared['rounds'][-1]['records']:,} "
                   "incidents  |  12 requested", file=sys.stderr, flush=True)
-            return {**plan, **prepared, "case": "incident handoff"}
+            return {**plan, **prepared, "case": plan.get("output_style", "incident handoff")}
     raise TimeoutError("Prompt sizing deadline exceeded")
 
 
@@ -311,7 +319,8 @@ def standalone_requests(plan, record, result, watcher, server):
         # Preserve normal cleanup for a completed but incorrect answer. The
         # outer scorer will fail the run after release, with no further calls.
         try:
-            check_answer(response, plan["body"]["max_tokens"] if "body" in plan else OUTPUT)
+            check_answer(response, plan["body"]["max_tokens"] if "body" in plan else OUTPUT,
+                         plan["effort"] if plan.get("thinking_case") else None)
         except RuntimeError:
             break
 
@@ -380,13 +389,21 @@ def supervise(plan, record, result, watcher, report):
         verify_release(record, result, watcher)
 
 
-def check_answer(response, budget=OUTPUT):
-    if response["reasoning_seen"]:
+def check_answer(response, budget=OUTPUT, effort=None):
+    if effort is None and response["reasoning_seen"]:
         raise RuntimeError("Reasoning despite think=false")
     if response["done_reason"] != "stop" or not 0 < response["generation_tokens"] < budget:
         raise RuntimeError("Incomplete answer or invalid generation count")
     if response.get("occupancy_verified") is False:
         raise RuntimeError("Rendered and evaluated token counts differ or cache reuse detected")
+    if effort is not None:
+        if (effort not in ("low", "off") or response.get("unverified_reasoning")
+                or response["reasoning_seen"] != (effort == "low")
+                or (effort == "off" and response.get("reported_reasoning_tokens"))
+                or response.get("occupancy_verified") is not True or not response["answer"].strip()):
+            raise RuntimeError("Unverified reasoning mode or missing visible answer")
+        # In Phase 4 a wrong completed answer is a quality observation, scored after release.
+        return
     if not response["correct"]:
         if "records_correct" in response:
             raise RuntimeError("Incident handoff did not match the requested records")
@@ -407,7 +424,7 @@ def allocation_plan(context, prior_repeat):
     raise ValueError("Unsupported allocation size")
 
 
-def workload_plan(context, prior_repeat):
+def workload_plan(context, prior_repeat, *, prose_review=None):
     anchor = evidence.passing_smoke(allocation_plan(WORKLOAD_CONTEXTS[0], prior_repeat))
     previous = None
     for size in WORKLOAD_CONTEXTS:
@@ -415,7 +432,7 @@ def workload_plan(context, prior_repeat):
         plan.update(prior_allocation=anchor, prior_workload=previous)
         if size == context:
             return plan
-        previous = evidence.passing_smoke(plan, scaling=True)
+        previous = evidence.passing_smoke(plan, scaling=True, prose_review=prose_review)
     raise ValueError("Unsupported workload size")
 
 
@@ -464,6 +481,10 @@ def attempt(plan, preflight, prior, *, as_json=False):
     if plan.get("mtp_test"):
         result.update(mtp_test=True, draft_max=plan["draft_max"], requested_device=plan["device"],
                       requested_gpu_layers=plan["gpu_layers"])
+        if "output_style" in plan:
+            result.update(output_style=plan["output_style"], prior_mtp=plan["prior_mtp"])
+    if plan.get("thinking_case"):
+        result.update(thinking_case=plan["thinking_case"], effort=plan["effort"])
     watcher = None
     if engine == "llama.cpp":
         result["weights"] = weights
@@ -497,7 +518,8 @@ def attempt(plan, preflight, prior, *, as_json=False):
             raise RuntimeError("Wrong allocation preflight")
         watcher = Watchdog(initial_caps(report["desktop"]))
         supervise(plan, record, result, watcher, report)
-        check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT)
+        check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT,
+                     plan["effort"] if plan.get("thinking_case") else None)
         if plan.get("mtp_test"):
             log = (record.path / "server.log").read_text(errors="replace")
             result["drafting"] = mtp.counters(result["response"], log, plan["draft_max"])
@@ -509,7 +531,7 @@ def attempt(plan, preflight, prior, *, as_json=False):
                 raise RuntimeError("Incomplete fixed-input timing measurements")
         if repeat and len(result["responses"]) != 3:
             raise RuntimeError("Incomplete repeatability sequence")
-        result["status"] = "passed"
+        result["status"] = "scored" if plan.get("thinking_case") else "passed"
     except KeyboardInterrupt:
         result.update(status="interrupted", reason="Operator interruption")
     except Exception as exc:
