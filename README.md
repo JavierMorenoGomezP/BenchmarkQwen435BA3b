@@ -27,7 +27,7 @@ Exit status 0 means the inventory checks passed. A nonzero status calls for revi
 
 The three Ollama tests stopped while loading. The passing standalone configuration reads the installed `qwen4:35b-a3b` Q4_K_M model directly from Ollama's shared store with `/usr/local/lib/ollama/llama-server`. No download, installation, virtual environment, import, copy or symlink is required. The model stays in `/usr/share/ollama/.ollama/models/blobs/`. Keep Ollama and its files unchanged. Only benchmark evidence goes under the project's `.local/`.
 
-The standalone default is `--weights installed`. It requests 35 GPU layers instead of the previous full offload, lazy CPU embeddings, 4,096 context, q8_0 KV, one 512-token answer budget and no vision projector, thinking or speculative decoding. This passed two short runs. Longer workloads remain untested.
+The standalone default is `--weights installed`. It requests 35 GPU layers instead of the previous full offload, lazy CPU embeddings, 4,096 context, q8_0 KV, one 512-token answer budget and no vision projector, thinking or speculative decoding. This passed two short runs. See the [current evidence](docs/state.md) for subsequent long-input tests.
 
 ### Verify without loading
 
@@ -136,7 +136,7 @@ The [comparison](docs/protocol.md#fixed-input-comparison) stops at the first fai
 
 #### Final comparison for this desktop (completed through request 9)
 
-The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. The JSON and Python comparisons are complete. The [thinking pilot](#phase-4--thinking-pilot) is next. The original command below is retained for reproducibility.
+The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. The JSON and Python comparisons are complete. The [conservative matrix](#phase-4--conservative-matrix) is next. The original command below is retained for reproducibility.
 
 The 37-layer candidate passed the short comparison. Preview the final placement batch offline with `PYTHONPATH=src python3 -B -m llmbench confirm`. Close unnecessary programs, leave Ollama idle, then run this once from a terminal.
 
@@ -205,7 +205,7 @@ Allow roughly 7–10 minutes including the first integrity scan, with a 20-minut
 
 ### Step C · English v2
 
-The [saved batch](docs/state.md#step-c--english-v2-results) stopped on formatting with verified release. Keep it for review. The next command is in [Phase 4](#phase-4--thinking-pilot).
+The [saved batch](docs/state.md#step-c--english-v2-results) stopped on formatting with verified release. Keep it for review. The next command is in [Phase 4](#phase-4--conservative-matrix).
 
 The [six new requests](docs/protocol.md#step-c--english-v2) compare two-token drafting and ordinary decoding on English summaries. The prompt now lists accepted verb forms. The original strict score remains recorded. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mtp-prose`.
 
@@ -222,14 +222,22 @@ Allow roughly 5–7 minutes including the first integrity scan. The overall limi
 
 The [thinking comparison](docs/protocol.md#phase-4--thinking-pilot) uses three short paired tasks, a 32K worker, MTP depth two and a 2,048-token budget shared by reasoning and the answer. Preview offline with `PYTHONPATH=src python3 -B -m llmbench thinking`.
 
-Close unnecessary applications, leave Ollama idle and run once in a terminal.
+The [pilot results](docs/state.md#phase-4--thinking-pilot-results) are complete. Preserve the six reviewed workers as the prerequisite for the next command.
+
+### Phase 4 · Conservative matrix
+
+[Batch 1](docs/protocol.md#phase-4--conservative-matrix) compares four reasoning settings on identical incident logs within each window and fill. It uses the installed model with the standalone worker. No extra download, environment or package is needed. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mega`.
+
+Close unnecessary applications, leave Ollama running idle and allow the desktop to cool. Run once in a terminal and keep the machine awake.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench thinking --run-six
+PYTHONPATH=src python3 -B -m llmbench mega --run-48
 ```
 
-Allow roughly 3–7 minutes, including the first integrity scan, with a 20-minute overall limit. Low-effort timing has not yet been measured. Completed answers receive scores even when wrong. The first operational fault, warning, truncation, missing answer or uncertain release ends the batch. Press Ctrl+C once and wait for cleanup to interrupt. Keep `.local/smoke/thinking-<id>.json` and the linked run folders after any stop or reboot. Do not retry before review.
+Allow about 90–125 minutes including 47 monitored rests of 90–120 seconds. The overall deadline is three hours. Progress includes window, input fill, effort, elapsed time and score. A complete wrong answer counts toward quality. The first operational problem, warning, incomplete output or failed recovery ends the batch. Press Ctrl+C once and wait for cleanup to interrupt.
+
+The command prints the path to `.local/smoke/mega-<id>.json` and per-effort totals on completion. Keep this file and the linked `smoke-*` directories, including after any stop or reboot. The most recent attempt may have only a manifest and events after a crash. Review before any further test. The command checks for the exact pilot history and cannot resume or run a second batch.
 
 ### Review
 

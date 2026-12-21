@@ -47,28 +47,36 @@ OUTPUT = 2048
 INPUT_LIMIT = 4096
 
 
+def worker(context, effort, budget):
+    if effort not in profile.EFFORTS:
+        raise ValueError("Unsupported GGUF reasoning effort")
+    plan = profile.llama_preview("installed", context=context)
+    del plan["expected_text"]
+    plan.update(experiment="workload", effort=effort, output_style="quality", mtp_test=True,
+                draft_max=2, device="ROCm0", gpu_layers=37, margin_tokens=512, sizing_seconds=30)
+    cmd = plan["command"]
+    cmd[cmd.index("-ngl") + 1] = "37"
+    profile.enable_mtp(cmd, 2)
+    if effort != "off":
+        cmd[cmd.index("--reasoning") + 1] = "on"
+        cmd.extend(["--reasoning-effort", effort])
+    cmd.extend(["--reasoning-format", "deepseek"])
+    plan["body"].update(max_tokens=budget, chat_template_kwargs={
+        "enable_thinking": effort != "off", "reasoning_effort": effort})
+    return plan
+
+
 def plans():
     cases = []
     for index, effort in enumerate(ORDER):
         name = list(CASES)[index // 2]
         question, expected = CASES[name]
         prompt = question + "\nReturn only one JSON object with exactly those four keys. No Markdown."
-        plan = profile.llama_preview("installed", context=profile.PLACEMENT_CONTEXT)
-        del plan["expected_text"]
-        plan.update(experiment="workload", fixture="thinking-v1", thinking_case=name, effort=effort,
-                    output_style="quality", mtp_test=True, draft_max=2, device="ROCm0", gpu_layers=37,
-                    target_prompt_tokens=INPUT_LIMIT, margin_tokens=512, sizing_seconds=30,
+        plan = worker(profile.PLACEMENT_CONTEXT, effort, OUTPUT)
+        plan.update(fixture="thinking-v1", thinking_case=name, target_prompt_tokens=INPUT_LIMIT,
                     expected_prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
                     expected=expected.copy(), scoring="Four exact integer fields and no other keys")
-        cmd = plan["command"]
-        cmd[cmd.index("-ngl") + 1] = "37"
-        profile.enable_mtp(cmd, 2)
-        if effort == "low":
-            cmd[cmd.index("--reasoning") + 1] = "on"
-            cmd.extend(["--reasoning-effort", "low"])
-        cmd.extend(["--reasoning-format", "deepseek"])
-        plan["body"].update(messages=[{"role": "user", "content": prompt}], max_tokens=OUTPUT,
-                            chat_template_kwargs={"enable_thinking": effort == "low", "reasoning_effort": effort})
+        plan["body"]["messages"] = [{"role": "user", "content": prompt}]
         cases.append(plan)
     return cases
 

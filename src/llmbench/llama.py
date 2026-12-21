@@ -275,7 +275,7 @@ class Server:
             raise RuntimeError("Lazy embedding reads unverified")
         if "fixed_records" in self.plan or self.plan.get("thinking_case"):
             if self.plan.get("thinking_case"):
-                expected = "1" if self.plan["effort"] == "low" else "0"
+                expected = "0" if self.plan["effort"] == "off" else "1"
                 if re.findall(r"chat template, thinking = (\d+)\b", logs) != [expected]:
                     raise RuntimeError("Unexpected thinking mode in worker log")
             elif not re.search(r"chat template, thinking = 0\b", logs):

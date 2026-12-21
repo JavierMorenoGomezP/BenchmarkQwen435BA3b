@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-21 · Move to Phase 4.** English v2 stopped on formatting after one pair with different answers. All three workers released normally. Leave both English failures intact and avoid further tuning to these sentences. Two-token drafting remains a candidate for structured tasks at 32K. Next compare thinking off and low on short, scored questions. Long-document accuracy and the final daily profile remain open.
+**2026-12-21 · Phase 4.** In three short paired tasks, low thinking solved 3/3 and off solved 0/3. Median request time increased from 1.23 to 4.36 seconds. All six workers recovered cleanly. The [conservative matrix](#next--conservative-matrix) is ready for one owner-run batch. Long-input reasoning quality and the final daily profile remain open.
 
 ## Progress and next decision
 
@@ -15,7 +15,8 @@
 | 3 · Drafting | MTP won 3/3 JSON pairs with identical answers, faster generation and a slightly later first token. |
 | 3 · Python and English | Python assertions were identical and 10.32% faster by median request time with MTP. Only one English pair finished before a scoring failure. |
 | 3 · English v2 | One completed pair had different wording. The next answer copied the source rows. No speed recommendation for prose. |
-| Next · Phase 4 | Compare off and low thinking with the same three application tasks and 2,048-token generation budget. |
+| 4 · Thinking pilot | Low improved all three answers at the cost of longer waits. |
+| Next · Phase 4 | Check all four template efforts at four allocations and three input fills. |
 
 ## Local evidence
 
@@ -185,14 +186,33 @@ For `ffe2231f`, the 12 output lines matched the 12 requested source rows byte fo
 
 All workers exited zero and verified release in 3.31–3.51 s. Minimum free VRAM was 4.12 GiB with MTP and 5.13 GiB without. Minimum available RAM was 26.99 GiB. No swap growth, watchdog warning or fatal diagnostic. Peak full PSI avg10 was 0.13%, CPU 64.75 °C and GPU junction 78 °C. One nonfatal AMDGPU workqueue CPU-time notice appeared. With the cap set to 272 W, 12/42 prompt samples and 0/23 decode samples were higher, peaking at 303 W.
 
-### Next · Phase 4 thinking pilot
+### Phase 4 · Thinking pilot results
 
-Run `PYTHONPATH=src python3 -B -m llmbench thinking --run-six` once. The [pilot](protocol.md#phase-4--thinking-pilot) changes only the effort setting within each short question pair. The installed GGUF Jinja template accepts off, low, high and xhigh, with high as the enabled default. The bundled server advertises reasoning controls and a separate reasoning stream. These are local template and CLI observations. Live low-effort behavior is unverified. All 140 offline tests passed. The preview, both reviewed histories, prior controls, matching user questions and independent answer keys were verified without inference. The prompt budget, format scoring and new data are independent of the earlier long-input performance screens.
+Reviewed the owner's `thinking-25a06afcf347488a823018a154e7bd0d` [six workers](evidence.csv). Manifests recorded base `14c75e7` with local changes. Their source hashes match `5f36ea8`. Rechecked the [pilot](protocol.md#phase-4--thinking-pilot) plans, identical user inputs within pairs, answer keys, responses, effort evidence, draft counts, placement and exits. All six ran with the installed Q4_K_M GGUF on standalone llama.cpp 59b716523, ROCm0, 37/42 layers, lazy CPU embedding reads, q8_0 KV, MTP depth two, 32K allocation, temperature zero and a 2,048-token output budget. Each prompt had only 176–197 tokens, with zero cache reuse.
 
-1. **Thinking.** Review exact answers, partial field matches, total tokens and time to visible output before choosing further budget or quality tests. Keep the original Ollama profile stopped. A future Ollama handoff needs independently verified equivalent controls and a live service test.
-2. **Long inputs.** Revisit the 128K content failure during quality work only if long-document accuracy is required. A matched comparison on the same failing case would be needed to investigate placement sensitivity.
-3. **Phase 4 · Quality and budget.** Compare thinking off and the lowest verified effort at identical budgets on scored multi-step, code, structured output and retrieval tasks. Then vary output allowance and measure truncation, quality and time to usable text. Verify the controls on the chosen engine.
-4. **Phase 5 · Confirmation.** Freeze a candidate and test unseen records, repeated cold and warm runs, and a monitored 10-minute normal desktop session. Extend only after review. Publish a machine-readable profile and standalone AI-Context.md only for a validated execution path, with measured limits and unknowns.
+| Measurement | Off | Low |
+| --- | ---: | ---: |
+| Exact answers | 0/3 | 3/3 |
+| Inventory, Python, schedule fields correct | 1, 3, 0 of 4 each | 4, 4, 4 of 4 each |
+| Median first visible text | 0.73 s | 3.99 s |
+| Median request time | 1.23 s | 4.36 s |
+| Request range | 1.18–1.24 s | 3.99–7.57 s |
+| Generated tokens across three requests | 87 | 930 |
+
+Off reported −71 remaining stock and zero rejected transactions. The rules give 9 remaining and two rejections. It identified the oldest cache key as 4 instead of 7 and missed all four schedule times. Low corrected all fields. Low took 3.56 times as long by median request time. Its total includes reasoning and visible output. The server provided no separate reasoning token count. Low merits further testing on multi-step tasks. These three short examples give no estimate of long-document accuracy.
+
+All six exited zero and verified release in 3.21–3.83 seconds. Minimum free VRAM was 4.15 GiB and minimum available RAM 26.90 GiB. No swap growth, watchdog warning or fatal diagnostic. Peak full PSI avg10 was 0.02%, CPU 62 °C, GPU junction 54 °C and GPU power 124 W. One nonfatal AMDGPU workqueue notice appeared in the last run.
+
+### Next · Conservative matrix
+
+Run `PYTHONPATH=src python3 -B -m llmbench mega --run-48` once from the repository root. The [protocol](protocol.md#phase-4--conservative-matrix) keeps the 37-layer ROCm configuration at or below its confirmed 32K window. Test 12K, 16K, 24K and 32K with 20%, 40% and 60% rendered input at off, low, high and xhigh. These are all four efforts accepted by the installed GGUF template. The service advertises additional settings. High and xhigh have yet to run on this worker. The output budget is now 4,096 tokens for each mode, so compare efforts within this batch.
+
+Allow roughly 90–125 minutes including 70.5–94 minutes of monitored rest. The estimate assumes roughly 20–30 minutes for integrity checks, worker lifecycles, about 413K input tokens and generation. Previous long inputs processed around 1,650 tokens/s. Generation length at higher effort is unknown. The hard deadline is three hours. The offline preview, linked pilot fingerprint and 149 offline tests passed, including simulated long reasoning, thermal recovery and early stops. No matrix inference yet.
+
+1. **Conservative batch.** Review exact scores, retrieval versus arithmetic errors, latency, generated tokens and hardware margins at each condition. Keep all failed runs.
+2. **Realistic batch.** Design only after review. Use the promising settings on unseen application tasks with representative fills and output lengths.
+3. **Limits batch.** Design only after reviewing the realistic results. Increase demands in bounded stages to distinguish useful accuracy, latency and resource limits. Account for the prior 128K retrieval failure.
+4. **Phase 5 · Confirmation.** Freeze a candidate and test unseen records, repeated cold and warm runs, and a monitored 10-minute normal desktop session. The original Ollama profile remains stopped. Verify controls and live behavior separately before any service recommendation. Publish a machine-readable profile and standalone AI-Context.md only for a validated execution path.
 
 ### What the installed model uses
 

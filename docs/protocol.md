@@ -194,6 +194,27 @@ Keep Step C time and hardware limits. Allow 1,200 seconds overall, 720 per case,
 
 Require exactly four correct integer fields with no extra or duplicate keys for an exact answer. Record partial field matches separately. A clean, complete but wrong answer is a quality measurement. Mark it scored, keep it in the denominator and continue to the next distinct scheduled condition after verified release. Previous experiments retain their strict wrong-answer stops. Target 3/3 exact answers per mode. Consider low for further evaluation only if it improves exact answers without losing an off success. Review the paired times and token costs before any recommendation. Three tasks are a pilot, with no automatic selection.
 
+### Phase 4 · Conservative matrix
+
+How do effort, window allocation and the fraction occupied by input affect retrieval, calculation, latency and resource headroom? Only `mega --run-48` authorizes batch 1. `mega` is an offline preview. Under the exclusive evidence lock, require the six reviewed thinking workers to be the latest activity. Check the completed summary and linked files with the fingerprint procedure above and recompute the scores. Keep the pilot runtime, model, layer placement, MTP depth, KV cache, temperature and verified effort controls. Hash the model once per invocation and recheck file identities, runtime, device, service and boot before later workers.
+
+Use the Cartesian product below, in ascending window and fill order. Rotate the first effort by one position per group. One fresh worker and one uncached chat per condition. Values are approximate input tokens after template rendering.
+
+| Allocated tokens | 20% | 40% | 60% |
+| ---: | ---: | ---: | ---: |
+| 12,288 | 2,458 | 4,915 | 7,373 |
+| 16,384 | 3,277 | 6,554 | 9,830 |
+| 24,576 | 4,915 | 9,830 | 14,746 |
+| 32,768 | 6,554 | 13,107 | 19,661 |
+
+Use off, low, high and xhigh at every cell. Require the exact effort header, assistant prefix, worker thinking flag and appropriate presence or absence of reasoning events. Discard reasoning text. Reserve 4,096 generated tokens including reasoning and another 512 tokens of margin. This makes 12K the smallest selected window that fits the largest fill. Size the first input per target with at most four local formatting and tokenization rounds to within 0.5 percentage points. Pin record count and user text SHA-256 for all matching targets, including equal targets across allocations. Allow at most eight tokens difference from the matched rendered count and one percentage point from target. Verify evaluated tokens against rendered count.
+
+Use synthetic incident-matrix-v1 with seed 93101. Keep four targets at approximately 1/8, 3/8, 5/8 and 7/8 of the log by record count. Add distractors as input grows. Require precisely seven integer fields in JSON. Score the four durations, their sum, their range and the count strictly over 90 minutes. Count retrieval and derived fields separately. An incorrect duration can also affect a calculation. Score completed wrong answers and continue only after clean release and rest. Aim for 12/12 exact per effort, 48/48 durations and 36/36 derived fields. Compare matched cases, total generated tokens, time to visible output, request time and memory headroom. There is only one example per condition. Use the results to select realistic tests after review.
+
+Retain pilot stop rules and phase deadlines for each case. Allow 720 seconds per case including rest and 10,800 seconds overall. Require verified exit and recovery for every worker. After each of the first 47 releases, keep the same independent monitor running for at least 90 seconds. Require three consecutive recovered samples at or below the first pre-load readings plus 10 °C, capped at 65 °C CPU, 55 °C GPU edge, 65 °C GPU junction and 70 °C GPU memory. Recheck before each load. Stop if readiness takes over 120 seconds or any warning, fault, stale monitoring, competing client, incomplete output, invalid control, unverified cleanup or interruption occurs. Keep the 3 GiB free VRAM stop. No automatic retry, resume or subsequent batch.
+
+Preserve per-worker manifests, events, inputs, logs and results. Persist the score event before resting and summarize each completed case in `.local/smoke/mega-<id>.json`. Keep cooldown readings separate from active peaks. Check the latest worker directory as well as the partial summary after an interruption. A completed batch means 48 scorable responses with verified controls and recovery. Accuracy is a separate outcome.
+
 ## Final handoff
 
 Write one tested profile in configs/qwen4.toml and a self-contained AI-Context.md of about 300–500 words. Include the following.

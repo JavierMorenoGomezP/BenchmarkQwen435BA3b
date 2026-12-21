@@ -9,8 +9,8 @@ import time
 
 from . import console, desktop, evidence, llama, monitor, mtp, quality, workload
 from .chat import Chat
-from .profile import (ALLOCATION_CONTEXTS, CONTEXT, DIGEST, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
-                      WORKLOAD_CONTEXTS, llama_preview, repeat_preview, smoke_preview, workload_preview)
+from .profile import (ALLOCATION_CONTEXTS, CONTEXT, DIGEST, EFFORTS, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
+                      WORKER_CONTEXTS, WORKLOAD_CONTEXTS, llama_preview, repeat_preview, smoke_preview, workload_preview)
 
 
 def validate(report):
@@ -183,8 +183,13 @@ def prepare_workload(plan, record, result, watcher, server):
 
     def size():
         try:
-            suite = quality if plan.get("thinking_case") else workload
+            suite = quality if plan.get("thinking_case") and not plan.get("matrix") else workload
             prepared.update(suite.prepare(plan, server.count_tokens))
+            if plan.get("matrix"):
+                prepare_count = prepared["prompt_tokens"]
+                if abs(prepare_count - plan.get("matched_tokens", prepare_count)) > 8:
+                    raise RuntimeError("Rendered counts differ beyond the effort header allowance")
+                prepared["actual_fill_pct"] = 100 * prepare_count / plan["context"]
         except Exception as exc:
             errors.append(exc)
 
@@ -371,6 +376,41 @@ def standalone(plan, record, result, watcher):
     verify_release(record, result, watcher)
 
 
+def cool_enough(sample, limits):
+    if any(sample.get(key) is None for key in limits):
+        raise RuntimeError("Missing idle temperature reading")
+    return all(sample[key] <= limit for key, limit in limits.items())
+
+
+def cooldown(plan, record, result, watcher):
+    """Keep the live watchdog after verified unload. Keep idle samples out of inference peaks."""
+    if result["release"] != "verified":
+        raise RuntimeError("Cannot begin rest before verified release")
+    start = time.monotonic()
+    limits = result["idle_limits_c"]
+    idle = dict(engine="llama.cpp", mtp_test=True, samples=0, min={}, max={}, diagnostics=[])
+    result["cooldown"] = idle
+    record.event("cooldown_started", monotonic=start, limits=limits)
+    print(f"Rest    {plan['rest_s']}–{plan['max_rest_s']} s after release  |  monitoring temperatures",
+          file=sys.stderr, flush=True)
+    cool_samples = 0
+    while time.monotonic() - start < plan["max_rest_s"]:
+        packet = watcher.next(record)
+        if packet is None:
+            continue
+        sample = observe(idle, packet)
+        elapsed = packet["monotonic"] - start
+        if elapsed < 0:
+            continue
+        cool = cool_enough(sample, limits) and recovered(result["baseline"], sample)
+        cool_samples = cool_samples + 1 if cool else 0
+        if elapsed >= plan["rest_s"] and elapsed <= plan["max_rest_s"] and cool_samples >= 3:
+            idle.update(verified=True, elapsed_s=elapsed)
+            record.event("cooldown_complete", elapsed_s=elapsed, last=sample)
+            return
+    raise TimeoutError("Temperature or memory did not return to the idle range within the rest period")
+
+
 def supervise(plan, record, result, watcher, report):
     packet = None
     while packet is None:
@@ -381,6 +421,12 @@ def supervise(plan, record, result, watcher, report):
         raise RuntimeError("Preflight and watchdog disagree on the boot journal")
     if packet["model"] or any(w.endswith(" warning") for w in packet["warnings"]):
         raise RuntimeError("Loaded model or resource warning before dispatch")
+    if plan.get("matrix"):
+        ceilings = plan.get("idle_limits_c", plan["idle_ceilings_c"])
+        if not cool_enough(result["baseline"], ceilings):
+            raise RuntimeError("Above the batch idle temperature limits before loading")
+        result["idle_limits_c"] = plan.get("idle_limits_c") or {
+            key: min(ceiling, result["baseline"][key] + 10) for key, ceiling in ceilings.items()}
     if plan.get("engine") == "llama.cpp":
         llama.verify_files(report["llama.cpp"], plan)
         standalone(plan, record, result, watcher)
@@ -397,8 +443,8 @@ def check_answer(response, budget=OUTPUT, effort=None):
     if response.get("occupancy_verified") is False:
         raise RuntimeError("Rendered and evaluated token counts differ or cache reuse detected")
     if effort is not None:
-        if (effort not in ("low", "off") or response.get("unverified_reasoning")
-                or response["reasoning_seen"] != (effort == "low")
+        if (effort not in EFFORTS or response.get("unverified_reasoning")
+                or response["reasoning_seen"] != (effort != "off")
                 or (effort == "off" and response.get("reported_reasoning_tokens"))
                 or response.get("occupancy_verified") is not True or not response["answer"].strip()):
             raise RuntimeError("Unverified reasoning mode or missing visible answer")
@@ -490,7 +536,7 @@ def attempt(plan, preflight, prior, *, as_json=False):
         result["weights"] = weights
     if repeat:
         result.update(experiment="repeatability", prior_smoke=prior)
-    if context in ALLOCATION_CONTEXTS:
+    if context in WORKER_CONTEXTS:
         result.update(experiment=plan["experiment"], prior_repeat=prior, requested_context=context)
         if long_input:
             result.update(prior_workload=plan["prior_workload"], target_prompt_tokens=plan["target_prompt_tokens"])
@@ -514,7 +560,7 @@ def attempt(plan, preflight, prior, *, as_json=False):
         validate(report)
         if plan.get("backend_test") and report["llama.cpp"].get("requested_device") != plan["device"]:
             raise RuntimeError("Wrong backend preflight")
-        if context in ALLOCATION_CONTEXTS and report["llama.cpp"].get("requested_context") != context:
+        if context in WORKER_CONTEXTS and report["llama.cpp"].get("requested_context") != context:
             raise RuntimeError("Wrong allocation preflight")
         watcher = Watchdog(initial_caps(report["desktop"]))
         supervise(plan, record, result, watcher, report)
@@ -531,6 +577,11 @@ def attempt(plan, preflight, prior, *, as_json=False):
                 raise RuntimeError("Incomplete fixed-input timing measurements")
         if repeat and len(result["responses"]) != 3:
             raise RuntimeError("Incomplete repeatability sequence")
+        if plan.get("matrix") and plan["rest_s"]:
+            record.event("scored_before_rest", release=result["release"], score=result["response"]["fields_correct"])
+            print(f"Scored  {result['response']['fields_correct']}/7 fields  |  release verified",
+                  file=sys.stderr, flush=True)
+            cooldown(plan, record, result, watcher)
         result["status"] = "scored" if plan.get("thinking_case") else "passed"
     except KeyboardInterrupt:
         result.update(status="interrupted", reason="Operator interruption")

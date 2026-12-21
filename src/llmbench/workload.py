@@ -74,6 +74,21 @@ def fixture(plan, count):
                              f"after {minutes} minutes. Action: {action}.")
         if index < n:
             expected.append(dict(id=ticket, service=service, team=team, minutes=minutes, action=action))
+    if plan.get("matrix"):
+        minutes = [item["minutes"] for item in expected]
+        fields = {f"m{i}": value for i, value in enumerate(minutes, 1)}
+        fields.update(total=sum(minutes), spread=max(minutes) - min(minutes),
+                      over_90=sum(value > 90 for value in minutes))
+        question = ("Use the following incident log to answer the question after the log.\n\n"
+                    + "\n".join(entries)
+                    + "\n\nUse only the following four incident IDs, in this order.\n"
+                    + ", ".join(item["id"] for item in expected)
+                    + "\nReturn only a JSON object with seven integer fields. "
+                      "m1, m2, m3 and m4 are their respective recovery times in minutes. "
+                      "total is the sum of those four times. spread is the largest minus the smallest. "
+                      "over_90 counts how many of the four times are strictly greater than 90 minutes. "
+                      "No Markdown or other fields.")
+        return question, fields, positions
     prompt = ("Prepare an operations handoff from the following closed incident log. "
               "Use only these records. The requested IDs and output format follow the log.\n\n"
               + "\n".join(entries) + "\n\nExtract these incidents in this exact order:\n"

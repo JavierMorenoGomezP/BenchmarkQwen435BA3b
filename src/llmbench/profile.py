@@ -9,6 +9,11 @@ DIGEST = "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd"
 CONTEXT = 4096
 # Ordered allocation experiments. Each step is a separate manual run.
 ALLOCATION_CONTEXTS = (8192, 16384, 32768, 65536, 98304, 131072)
+# Intermediate windows belong to the conservative matrix only. Keep the
+# original ordered allocation prerequisites and CLI choices unchanged.
+MEGA_WINDOWS = (12288, 16384, 24576, 32768)
+WORKER_CONTEXTS = set(ALLOCATION_CONTEXTS).union(MEGA_WINDOWS)
+EFFORTS = ("off", "low", "high", "xhigh")
 OUTPUT = 512
 REQUEST_SECONDS = 300
 RELEASE_SECONDS = 45
@@ -43,6 +48,8 @@ PROSE_REVIEW_BATCH = "mtp-tasks-bbcf45285b2545d89f364219ca063718"
 PROSE_REVIEW_SHA256 = "ab20cc6e7c9314d9071efcdc3e574aeff41443f2e6e1ece91ca6c5c5c36eae54"
 ENGLISH_REVIEW_BATCH = "mtp-prose-60a001b7432249fe85748987443615af"
 ENGLISH_REVIEW_SHA256 = "db24d37336260108764cd52bf80776c0c2221c80e49aaab143231d61b7732f08"
+PILOT_BATCH = "thinking-25a06afcf347488a823018a154e7bd0d"
+PILOT_SHA256 = "38099c3ef1fa6ea6aa2c2d8f80af2abdd06d2f439c7bb9c1f30844a0a736578b"
 
 
 def enable_mtp(cmd, depth):
@@ -74,7 +81,7 @@ def smoke_preview():
 
 
 def llama_preview(weights="installed", *, context=CONTEXT):
-    if context != CONTEXT and (context not in ALLOCATION_CONTEXTS or weights != "installed"):
+    if context != CONTEXT and (context not in WORKER_CONTEXTS or weights != "installed"):
         raise ValueError("Unsupported standalone context or build")
     if weights == "installed":
         files = {str(MODEL_STORE / "blobs" / f"sha256-{MODEL_LAYER}"): MODEL_LAYER}
@@ -102,7 +109,7 @@ def llama_preview(weights="installed", *, context=CONTEXT):
         ],
     )
     # Keep the 4K manifests identical for the repeatability evidence check.
-    if context in ALLOCATION_CONTEXTS:
+    if context in WORKER_CONTEXTS:
         plan.update(experiment="allocation", context=context)
     plan["body"] = {
         "model": alias, "stream": True, "stream_options": {"include_usage": True},

@@ -53,20 +53,28 @@ def runs():
     return sorted(history, key=lambda path: path.name)
 
 
-def _reviewed_stop(paths, batch_id, fingerprint, style, count):
-    """Identify only a pinned, reviewed content failure with verified cleanup."""
+def reviewed_batch(paths, batch_id, fingerprint, status, count):
+    """Verify a reviewed summary and all its linked worker artifacts in order."""
     directory = ROOT / "smoke"
     raw = (directory / (batch_id + ".json")).read_bytes()
     batch = json.loads(raw)
-    if (batch["id"] != batch_id or batch["status"] != "stopped" or len(paths) != count
+    if (batch["id"] != batch_id or batch["status"] != status or len(paths) != count
             or [r["run_id"] for r in batch["runs"]] != [p.name for p in paths]):
         raise RuntimeError("Expected the reviewed batch. Inspect newer activity before testing")
     digest = hashlib.sha256(raw)
     for path in paths:
         for name in ("manifest.json", "inventory.json", "result.json", "workload.json", "events.jsonl", "server.log"):
             digest.update(hashlib.sha256((path / name).read_bytes()).digest())
+    if digest.hexdigest() != fingerprint:
+        raise RuntimeError("Changed evidence in the reviewed batch")
+    return batch
+
+
+def _reviewed_stop(paths, batch_id, fingerprint, style, count):
+    """Identify only a pinned, reviewed content failure with verified cleanup."""
+    reviewed_batch(paths, batch_id, fingerprint, "stopped", count)
     last = json.loads((paths[-1] / "result.json").read_text())
-    if (digest.hexdigest() != fingerprint or last["status"] != "failed"
+    if (last["status"] != "failed"
             or last["release"] != "verified" or last["output_style"] != style
             or last["reason"] != "RuntimeError: Incident handoff did not match the requested records"):
         raise RuntimeError("Unverified prose stop or changed evidence")

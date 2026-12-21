@@ -109,7 +109,8 @@ def receive_llama(response, plan, stats, start):
         raise RuntimeError(f"Chat HTTP {response.status}")
     usage, timings = {}, {}
     visible = ""
-    for _ in range(4096):
+    # Each SSE data line can have a blank delimiter, including during reasoning.
+    for _ in range(max(4096, 2 * plan["body"].get("max_tokens", OUTPUT) + 128)):
         line = response.readline(65537)
         if not line or len(line) > 65536:
             raise RuntimeError("Incomplete or oversized llama.cpp stream")
@@ -130,7 +131,7 @@ def receive_llama(response, plan, stats, start):
             if plan.get("experiment") == "workload":
                 if plan.get("thinking_case"):
                     if ("<think>" in visible or "</think>" in visible
-                            or stats["reasoning_seen"] != (plan["effort"] == "low")):
+                            or stats["reasoning_seen"] != (plan["effort"] != "off")):
                         stats["unverified_reasoning"] = True
                     else:
                         stats["answer"] = visible
@@ -164,7 +165,7 @@ def receive_llama(response, plan, stats, start):
         if reasoning:
             if not isinstance(reasoning, str):
                 raise ValueError("Invalid reasoning stream")
-            if reasoning.strip() or plan.get("effort") != "low":
+            if reasoning.strip() or plan.get("effort", "off") == "off":
                 stats["reasoning_seen"] = True
         content = delta.get("content") or ""
         if not isinstance(content, str) or len(visible) + len(content) > 16384:

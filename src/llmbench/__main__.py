@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from . import backend, compare, confirmation, console, desktop, evidence, llama, monitor, mtp, ollama, placement, quality, smoke
-from .profile import (ALLOCATION_CONTEXTS, CONTEXT, PLACEMENT_CANDIDATES, WORKLOAD_CONTEXTS, llama_preview,
+from . import backend, compare, confirmation, console, desktop, evidence, llama, mega, monitor, mtp, ollama, placement, quality, smoke
+from .profile import (ALLOCATION_CONTEXTS, CONTEXT, PLACEMENT_CANDIDATES, WORKER_CONTEXTS, WORKLOAD_CONTEXTS, llama_preview,
                       repeat_preview, smoke_preview, workload_preview)
 
 
@@ -32,7 +32,7 @@ def preflight(engine="ollama", weights="installed", *, context=CONTEXT, verified
             blockers.append("Local-only Ollama configuration unverified")
         if weights == "installed" and (model or {}).get("weight_quantization") != "Q4_K_M":
             blockers.append("Installed Q4_K_M weights unverified")
-        if context in ALLOCATION_CONTEXTS:
+        if context in WORKER_CONTEXTS:
             limit = (model or {}).get("context_limit")
             if type(limit) is not int or limit < context:
                 blockers.append(f"Cannot confirm advertised support for {context} tokens")
@@ -79,7 +79,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Local Qwen 4 benchmark", allow_abbrev=False)
     parser.add_argument("action", choices=("dry-run", "preflight", "smoke", "repeat", "workload",
                                           "compare", "placement", "confirm", "backend", "mtp", "mtp-tasks",
-                                          "mtp-prose", "thinking", "review"))
+                                          "mtp-prose", "thinking", "mega", "review"))
     parser.add_argument("--engine", choices=("ollama", "llama.cpp"))
     parser.add_argument("--weights", choices=("installed", "ud-iq4-xs"),
                         help="Standalone weights (default: installed Ollama Q4_K_M)")
@@ -91,12 +91,23 @@ def main(argv=None):
                         help="GPU layers to compare with 35 (placement only, default 36)")
     parser.add_argument("--run-six", action="store_true", help="Authorize three placement, backend, MTP or thinking pairs")
     parser.add_argument("--run-twelve", action="store_true", help="Authorize six pairs for confirm or mtp-tasks")
+    parser.add_argument("--run-48", action="store_true", help="Authorize only the conservative 48-request matrix")
     parser.add_argument("--run-three", action="store_true",
                         help="Authorize the three-request repeatability test (repeat only)")
     parser.add_argument("--resolve", action="store_true",
                         help="Resolve an unverified release after journal and recovery review")
     parser.add_argument("--json", action="store_true", help="Print full JSON instead of a summary")
     args = parser.parse_args(argv)
+    if args.run_48 and args.action != "mega":
+        parser.error("--run-48 applies only to mega")
+    if args.action == "mega":
+        if any(value is not None and value is not False for key, value in vars(args).items()
+               if key not in ("action", "run_48")):
+            parser.error("Use mega alone for the offline preview or mega --run-48 for the fixed batch")
+        if not args.run_48:
+            print(json.dumps(mega.preview(), indent=2))
+            return 0
+        args.engine = "llama.cpp"
     if args.run_five and args.action != "compare":
         parser.error("--run-five applies only to compare")
     if args.run_six and args.action not in ("placement", "backend", "mtp", "mtp-prose", "thinking"):
@@ -185,11 +196,13 @@ def main(argv=None):
         return preflight(args.engine, weights, context=args.context) if args.engine == "llama.cpp" else preflight()
 
     if args.action in ("smoke", "repeat", "workload", "compare", "placement", "confirm",
-                       "backend", "mtp", "mtp-tasks", "mtp-prose", "thinking"):
+                       "backend", "mtp", "mtp-tasks", "mtp-prose", "thinking", "mega"):
         previous = {sig: signal.signal(sig, interrupt)
                     for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP)}
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
+            if args.action == "mega":
+                return mega.run(preflight)
             if args.action == "thinking":
                 return compare.run(preflight, thinking_test=True)
             if args.action == "mtp-prose":
