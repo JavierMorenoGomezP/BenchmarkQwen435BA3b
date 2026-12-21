@@ -12,6 +12,9 @@ from pathlib import Path
 SYS = Path("/sys")
 PROC = Path("/proc")
 GIB = 1024**3
+RAM_WARN_BYTES = 6 * GIB
+PSI_WARN_PCT = 5
+PSI_CRITICAL_PCT = 20
 SETTINGS = ("HOST", "CONTEXT_LENGTH", "KEEP_ALIVE", "NUM_PARALLEL", "MAX_LOADED_MODELS",
             "KV_CACHE_TYPE", "FLASH_ATTENTION", "LLM_LIBRARY", "VULKAN", "NO_CLOUD")
 
@@ -182,9 +185,9 @@ def sample(blockers, warnings, caps, *, inventory=False, strict=True):
         blockers.append("Swap monitoring unavailable")
 
     for key, value, breached, warn, stop in (
-        ("Available RAM", mem["MemAvailable_bytes"], le, 6 * GIB, 4 * GIB),
+        ("Available RAM", mem["MemAvailable_bytes"], le, RAM_WARN_BYTES, 4 * GIB),
         ("Free VRAM", dedicated["vram_free_bytes"], le, 3 * GIB, 2 * GIB),
-        ("Memory PSI", mem["psi_full_avg10_pct"], ge, 5, 20),
+        ("Memory PSI", mem["psi_full_avg10_pct"], ge, PSI_WARN_PCT, PSI_CRITICAL_PCT),
     ):
         if value is None:
             blockers.append(f"{key} unavailable")

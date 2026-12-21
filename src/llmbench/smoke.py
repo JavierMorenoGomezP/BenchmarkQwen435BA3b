@@ -379,7 +379,50 @@ def standalone(plan, record, result, watcher):
 def cool_enough(sample, limits):
     if any(sample.get(key) is None for key in limits):
         raise RuntimeError("Missing idle temperature reading")
-    return all(sample[key] <= limit for key, limit in limits.items())
+    return all(sample[key] < limit for key, limit in limits.items())
+
+
+def hot_sensors(sample, limits):
+    return ", ".join(f"{key} {sample[key]:g}°C ≥ {limit:g}°C"
+                     for key, limit in limits.items() if sample[key] >= limit)
+
+
+def matrix_idle(plan, record, result, watcher, first):
+    """Wait only before dispatch, with the original watchdog and no worker."""
+    limits = plan["idle_below_c"]
+    handoff = plan.get("initial_rest", False)
+    sample = result["baseline"]
+    start = first["monotonic"]
+    if not cool_enough(sample, limits) or handoff:
+        if not handoff and "rest_deadline" not in plan:
+            raise RuntimeError("Above idle temperature limits before loading. " + hot_sensors(sample, limits))
+        # A new owner-authorized session has its own initial rest. Within a session,
+        # a sensor rebound may use only the unspent part of the preceding rest.
+        deadline = start + plan["max_rest_s"] if handoff else plan.get("rest_deadline", start)
+        minimum = start + plan["rest_s"] if handoff else start
+        detail = hot_sensors(sample, limits)
+        if handoff:
+            print(f"Idle    Checking recovery for {plan['rest_s']}–{plan['max_rest_s']} s. "
+                  "All temperature readings must be below 60°C.", flush=True)
+        else:
+            print(f"Idle    {detail}. Waiting within the remaining rest time.", flush=True)
+        record.event("idle_wait", limits=limits, deadline=deadline, handoff=handoff)
+        streak = 0
+        while time.monotonic() < deadline:
+            packet = watcher.next(record)
+            if packet is None:
+                continue
+            sample = observe(result, packet)
+            ready = cool_enough(sample, limits) and recovered(result["baseline"], sample)
+            streak = streak + 1 if ready else 0
+            if minimum <= packet["monotonic"] <= deadline and streak >= 3:
+                result["idle_wait_s"] = packet["monotonic"] - start
+                record.event("idle_ready", elapsed_s=result["idle_wait_s"], last=sample)
+                break
+        else:
+            detail = hot_sensors(sample, limits) or "three stable recovered readings required"
+            raise TimeoutError("Idle check expired before loading. " + detail)
+    result["idle_limits_c"] = limits
 
 
 def cooldown(plan, record, result, watcher):
@@ -388,7 +431,7 @@ def cooldown(plan, record, result, watcher):
         raise RuntimeError("Cannot begin rest before verified release")
     start = time.monotonic()
     limits = result["idle_limits_c"]
-    idle = dict(engine="llama.cpp", mtp_test=True, samples=0, min={}, max={}, diagnostics=[])
+    idle = dict(engine="llama.cpp", mtp_test=True, samples=0, min={}, max={}, diagnostics=[], started=start)
     result["cooldown"] = idle
     record.event("cooldown_started", monotonic=start, limits=limits)
     print(f"Rest    {plan['rest_s']}–{plan['max_rest_s']} s after release  |  monitoring temperatures",
@@ -408,7 +451,9 @@ def cooldown(plan, record, result, watcher):
             idle.update(verified=True, elapsed_s=elapsed)
             record.event("cooldown_complete", elapsed_s=elapsed, last=sample)
             return
-    raise TimeoutError("Temperature or memory did not return to the idle range within the rest period")
+    detail = hot_sensors(idle["last"], limits) if idle["samples"] else "no samples"
+    raise TimeoutError("Temperature or memory did not return to the idle range within the rest period. "
+                       + (detail or "three stable recovered readings required"))
 
 
 def supervise(plan, record, result, watcher, report):
@@ -422,11 +467,7 @@ def supervise(plan, record, result, watcher, report):
     if packet["model"] or any(w.endswith(" warning") for w in packet["warnings"]):
         raise RuntimeError("Loaded model or resource warning before dispatch")
     if plan.get("matrix"):
-        ceilings = plan.get("idle_limits_c", plan["idle_ceilings_c"])
-        if not cool_enough(result["baseline"], ceilings):
-            raise RuntimeError("Above the batch idle temperature limits before loading")
-        result["idle_limits_c"] = plan.get("idle_limits_c") or {
-            key: min(ceiling, result["baseline"][key] + 10) for key, ceiling in ceilings.items()}
+        matrix_idle(plan, record, result, watcher, packet)
     if plan.get("engine") == "llama.cpp":
         llama.verify_files(report["llama.cpp"], plan)
         standalone(plan, record, result, watcher)

@@ -50,6 +50,11 @@ def preflight(engine="ollama", weights="installed", *, context=CONTEXT, verified
                 print("Checking runtime and model SHA-256 on disk. Allow 1–3 minutes. No model loaded.",
                       file=sys.stderr, flush=True)
                 extra["llama.cpp"] = llama.inventory(blockers, plan)
+                for scan in extra["llama.cpp"].get("model_scans", {}).values():
+                    if "peak_psi_full_avg10_pct" in scan:
+                        print(f"Scan    {scan['bytes'] / desktop.GIB:.2f} GiB read directly  |  "
+                              f"peak memory PSI {scan['peak_psi_full_avg10_pct']:.2f}%",
+                              file=sys.stderr, flush=True)
             else:
                 print("Rechecking runtime, model file identity and GPU.", file=sys.stderr, flush=True)
                 extra["llama.cpp"] = llama.inventory(blockers, plan, verified=verified)
@@ -92,19 +97,21 @@ def main(argv=None):
     parser.add_argument("--run-six", action="store_true", help="Authorize three placement, backend, MTP or thinking pairs")
     parser.add_argument("--run-twelve", action="store_true", help="Authorize six pairs for confirm or mtp-tasks")
     parser.add_argument("--run-48", action="store_true", help="Authorize only the conservative 48-request matrix")
+    parser.add_argument("--resume-26", action="store_true", help="Authorize only reviewed mega cases 23 through 48")
     parser.add_argument("--run-three", action="store_true",
                         help="Authorize the three-request repeatability test (repeat only)")
     parser.add_argument("--resolve", action="store_true",
                         help="Resolve an unverified release after journal and recovery review")
     parser.add_argument("--json", action="store_true", help="Print full JSON instead of a summary")
     args = parser.parse_args(argv)
-    if args.run_48 and args.action != "mega":
-        parser.error("--run-48 applies only to mega")
+    if (args.run_48 or args.resume_26) and args.action != "mega":
+        parser.error("--run-48 and --resume-26 apply only to mega")
     if args.action == "mega":
-        if any(value is not None and value is not False for key, value in vars(args).items()
-               if key not in ("action", "run_48")):
-            parser.error("Use mega alone for the offline preview or mega --run-48 for the fixed batch")
-        if not args.run_48:
+        if (args.run_48 and args.resume_26) or any(
+                value is not None and value is not False for key, value in vars(args).items()
+                if key not in ("action", "run_48", "resume_26")):
+            parser.error("Use mega alone for the offline preview or select one fixed batch")
+        if not (args.run_48 or args.resume_26):
             print(json.dumps(mega.preview(), indent=2))
             return 0
         args.engine = "llama.cpp"
@@ -202,7 +209,7 @@ def main(argv=None):
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
             if args.action == "mega":
-                return mega.run(preflight)
+                return mega.run(preflight, resume=args.resume_26)
             if args.action == "thinking":
                 return compare.run(preflight, thinking_test=True)
             if args.action == "mtp-prose":
@@ -222,6 +229,8 @@ def main(argv=None):
             print("Stopped between requests. No automatic resume.", file=sys.stderr)
             return 130
         except (OSError, RuntimeError, ValueError, KeyError) as error:
+            if args.action == "mega":
+                parser.exit(1, f"Batch blocked. {error}\nKeep the saved evidence for review.\n")
             parser.error(str(error))
         finally:
             signal.alarm(0)

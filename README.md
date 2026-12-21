@@ -222,22 +222,22 @@ Allow roughly 5–7 minutes including the first integrity scan. The overall limi
 
 The [thinking comparison](docs/protocol.md#phase-4--thinking-pilot) uses three short paired tasks, a 32K worker, MTP depth two and a 2,048-token budget shared by reasoning and the answer. Preview offline with `PYTHONPATH=src python3 -B -m llmbench thinking`.
 
-The [pilot results](docs/state.md#phase-4--thinking-pilot-results) are complete. Preserve the six reviewed workers as the prerequisite for the next command.
+The [pilot results](docs/state.md#phase-4--thinking-pilot-results) are complete. Preserve the six reviewed workers and the [reviewed preflight stop](docs/state.md#conservative-matrix-preflight-stop) for the next command.
 
 ### Phase 4 · Conservative matrix
 
 [Batch 1](docs/protocol.md#phase-4--conservative-matrix) compares four reasoning settings on identical incident logs within each window and fill. It uses the installed model with the standalone worker. No extra download, environment or package is needed. Preview offline with `PYTHONPATH=src python3 -B -m llmbench mega`.
 
-Close unnecessary applications, leave Ollama running idle and allow the desktop to cool. Run once in a terminal and keep the machine awake.
+Cases 1–22 finished. Case 23 stopped before load on two occasions. Keep the original summary and all worker directories. Close unnecessary applications, leave Ollama running idle and keep the machine awake. Use this command once for the [reviewed continuation](docs/state.md#next--conservative-matrix).
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega --run-48
+PYTHONPATH=src python3 -B -m llmbench mega --resume-26
 ```
 
-Allow about 90–125 minutes including 47 monitored rests of 90–120 seconds. The overall deadline is three hours. Progress includes window, input fill, effort, elapsed time and score. A complete wrong answer counts toward quality. The first operational problem, warning, incomplete output or failed recovery ends the batch. Press Ctrl+C once and wait for cleanup to interrupt.
+This authorizes only cases 23–48. The first is 16K at 60% fill and xhigh. The first integrity scan verifies the whole model using direct reads and reports peak memory pressure. The initial load may take longer with a cold file cache. Allow 30 seconds before case 23 and after each verified release through case 47. The next load requires three consecutive recovered readings strictly below 60 °C on the CPU, integrated GPU and the RX 7900 XTX edge, junction and memory. If needed, monitoring continues up to 120 seconds, then stops the session. Expect about 23–30 minutes if the 30-second checks usually pass. The session deadline is two hours. Press Ctrl+C once and wait for cleanup to interrupt.
 
-The command prints the path to `.local/smoke/mega-<id>.json` and per-effort totals on completion. Keep this file and the linked `smoke-*` directories, including after any stop or reboot. The most recent attempt may have only a manifest and events after a crash. Review before any further test. The command checks for the exact pilot history and cannot resume or run a second batch.
+The new `.local/smoke/mega-<id>.json` links the old batch, carries forward the first 22 scores and records new workers separately. The original stop remains in its source summary. A complete wrong answer counts toward quality. A warning, failed verification, incomplete answer or failed recovery ends the session. Preserve the files and review before any further attempt. No automatic retry or resume. The original `--run-48` command cannot run over this history.
 
 ### Review
 

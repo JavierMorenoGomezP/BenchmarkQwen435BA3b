@@ -83,6 +83,41 @@ class Standalone(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             main(["dry-run", "--weights", "ud-iq4-xs"])
 
+    def test_direct_model_hash_includes_unaligned_tail(self):
+        blob = b"abcd" * 1024**2 + b"tail" * 264
+        path = self.root / "model"
+        path.write_bytes(blob)
+        info = {}
+        with patch.object(desktop, "memory", return_value=inventory()["desktop"]["memory"]):
+            self.assertEqual(llama.direct_digest(path, len(blob), info), hashlib.sha256(blob).hexdigest())
+        scan = info["model_scans"][str(path)]
+        self.assertEqual(scan["bytes"], len(blob))
+        self.assertGreaterEqual(scan["samples"], 2)
+        self.assertEqual(scan["peak_psi_full_avg10_pct"], 0)
+
+    def test_scan_blocks_pressure_missing_sensor_and_short_reads(self):
+        path = self.root / "model"
+        path.write_bytes(b"fixture")
+        idle = inventory()["desktop"]["memory"]
+        for psi in (5, 20, 51.32, None):
+            with patch.object(desktop, "memory", return_value=dict(idle, psi_full_avg10_pct=psi)), \
+                    patch.object(llama.os, "open") as op, self.assertRaisesRegex(ValueError, "PSI"):
+                llama.direct_digest(path, 7, {})
+            op.assert_not_called()
+        info = {}
+        with patch.object(desktop, "memory", side_effect=[idle, dict(idle, psi_full_avg10_pct=51.32)]), \
+                self.assertRaisesRegex(ValueError, "51.32%"):
+            llama.direct_digest(path, 7, info)
+        self.assertEqual(info["model_scans"][str(path)]["bytes"], 7)
+        with patch.object(desktop, "memory", return_value=idle), \
+                self.assertRaisesRegex(ValueError, "read length"):
+            llama.direct_digest(path, 8, {})
+        with patch.object(desktop, "memory", return_value=idle), \
+                patch.object(llama.os, "open", side_effect=OSError("unsupported")) as op, \
+                self.assertRaisesRegex(OSError, "unsupported"):
+            llama.direct_digest(path, 7, {})
+        op.assert_called_once()
+
     def test_installed_tag_required_before_hashing(self):
         service = dict(inventory()["service"], verified_listener=True)
         with patch.object(desktop, "service", return_value=service), \

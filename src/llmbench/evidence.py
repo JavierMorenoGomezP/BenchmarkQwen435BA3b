@@ -53,17 +53,23 @@ def runs():
     return sorted(history, key=lambda path: path.name)
 
 
-def reviewed_batch(paths, batch_id, fingerprint, status, count):
+def reviewed_batch(paths, batch_id, fingerprint, status, count, *, last_prelaunch=False, carried=()):
     """Verify a reviewed summary and all its linked worker artifacts in order."""
     directory = ROOT / "smoke"
     raw = (directory / (batch_id + ".json")).read_bytes()
     batch = json.loads(raw)
     if (batch["id"] != batch_id or batch["status"] != status or len(paths) != count
-            or [r["run_id"] for r in batch["runs"]] != [p.name for p in paths]):
+            or batch["runs"][:len(carried)] != list(carried)
+            or [r["run_id"] for r in batch["runs"][len(carried):]] != [p.name for p in paths]):
         raise RuntimeError("Expected the reviewed batch. Inspect newer activity before testing")
     digest = hashlib.sha256(raw)
-    for path in paths:
-        for name in ("manifest.json", "inventory.json", "result.json", "workload.json", "events.jsonl", "server.log"):
+    for index, path in enumerate(paths, 1):
+        names = ("manifest.json", "inventory.json", "result.json", "workload.json", "events.jsonl", "server.log")
+        if last_prelaunch and index == count:
+            names = ("manifest.json", "inventory.json", "result.json", "events.jsonl")
+            if {entry.name for entry in path.iterdir()} != set(names):
+                raise RuntimeError("Unexpected artifacts in the reviewed prelaunch block")
+        for name in names:
             digest.update(hashlib.sha256((path / name).read_bytes()).digest())
     if digest.hexdigest() != fingerprint:
         raise RuntimeError("Changed evidence in the reviewed batch")

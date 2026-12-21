@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ import struct
 import subprocess
 import time
 
-from . import monitor, ollama
+from . import desktop, monitor, ollama
 from .profile import CONTEXT, RUNTIME, SERVER, VULKAN_FILES
 
 LIB = Path(SERVER).parent
@@ -64,13 +65,56 @@ def identity(path):
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
-def fingerprint(path, info):
+def scan_memory(scan):
+    sample = desktop.memory()
+    ram, psi = sample.get("MemAvailable_bytes"), sample.get("psi_full_avg10_pct")
+    if ram is None or psi is None:
+        raise ValueError("Missing RAM or memory PSI during model verification")
+    scan.setdefault("before", sample)
+    scan.update(last=sample, samples=scan.get("samples", 0) + 1,
+                min_available_bytes=min(ram, scan.get("min_available_bytes", ram)),
+                peak_psi_full_avg10_pct=max(psi, scan.get("peak_psi_full_avg10_pct", psi)))
+    if ram <= desktop.RAM_WARN_BYTES or psi >= desktop.PSI_WARN_PCT:
+        raise ValueError(f"Model verification stopped at {scan['bytes']} bytes. "
+                         f"Available RAM {ram/desktop.GIB:.2f} GiB, memory PSI full avg10 {psi:.2f}%")
+
+
+def direct_digest(path, size, info):
+    """Read the entire GGUF without filling the Linux page cache. Never retry a failed scan."""
+    scan = dict(method="O_DIRECT", bytes=0)
+    info.setdefault("model_scans", {})[str(path)] = scan
+    scan_memory(scan)
+    digest = hashlib.sha256()
+    block = 4 * 1024**2
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_NOFOLLOW)
+    try:
+        # Always issue an aligned read, even when the file ends partway through a page.
+        with mmap.mmap(-1, block) as buf, memoryview(buf) as view:
+            next_check = time.monotonic() + 1
+            while scan["bytes"] < size:
+                count = os.readv(fd, [buf])
+                if count != min(block, size - scan["bytes"]):
+                    raise ValueError("Unexpected read length during model verification")
+                digest.update(view[:count])
+                scan["bytes"] += count
+                if time.monotonic() >= next_check:
+                    scan_memory(scan)
+                    next_check = time.monotonic() + 1
+    finally:
+        os.close(fd)
+    scan_memory(scan)
+    return digest.hexdigest()
+
+
+def fingerprint(path, info, *, model=False):
     before = identity(path)
-    with path.open("rb") as file:
-        # Keep the integrity scan from promoting the entire model in the file cache.
-        if hasattr(os, "POSIX_FADV_NOREUSE"):
-            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_NOREUSE)
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    if model and before[2] >= desktop.GIB:
+        digest = direct_digest(path, before[2], info)
+    else:
+        with path.open("rb") as file:
+            if hasattr(os, "POSIX_FADV_NOREUSE"):
+                os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_NOREUSE)
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
     if identity(path) != before:
         raise ValueError(f"File changed while hashing {path}")
     info["files"][str(path)] = before
@@ -109,7 +153,7 @@ def inventory(blockers, plan, *, verified=None):
     for name, expected in plan["gguf_sha256"].items():
         try:
             if verified is None:
-                actual = fingerprint(Path(name), info)
+                actual = fingerprint(Path(name), info, model=True)
             else:
                 info["files"][name] = verified["files"][name]
                 actual = verified["gguf_sha256"][name]
@@ -119,6 +163,7 @@ def inventory(blockers, plan, *, verified=None):
                 blockers.append(f"SHA-256 mismatch for {name}")
         except (ValueError, OSError) as error:
             blockers.append(str(error))
+            break
     return info
 
 

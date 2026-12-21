@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-21 · Phase 4.** In three short paired tasks, low thinking solved 3/3 and off solved 0/3. Median request time increased from 1.23 to 4.36 seconds. All six workers recovered cleanly. The [conservative matrix](#next--conservative-matrix) is ready for one owner-run batch. Long-input reasoning quality and the final daily profile remain open.
+**2026-12-21 · Phase 4.** In three short paired tasks, low thinking solved 3/3 and off solved 0/3. Median request time increased from 1.23 to 4.36 seconds. All six workers recovered cleanly. The [conservative matrix](#next--conservative-matrix) has 22 exact answers in 22 completed requests. Case 23 stopped before load twice, first on the idle check and then on memory pressure. The revised direct-read preflight passed. The reviewed continuation still covers cases 23–48. Long-input reasoning quality and the final daily profile remain open.
 
 ## Progress and next decision
 
@@ -16,7 +16,7 @@
 | 3 · Python and English | Python assertions were identical and 10.32% faster by median request time with MTP. Only one English pair finished before a scoring failure. |
 | 3 · English v2 | One completed pair had different wording. The next answer copied the source rows. No speed recommendation for prose. |
 | 4 · Thinking pilot | Low improved all three answers at the cost of longer waits. |
-| Next · Phase 4 | Check all four template efforts at four allocations and three input fills. |
+| Next · Phase 4 | Continue at case 23 with the original inputs and order. |
 
 ## Local evidence
 
@@ -203,11 +203,35 @@ Off reported −71 remaining stock and zero rejected transactions. The rules giv
 
 All six exited zero and verified release in 3.21–3.83 seconds. Minimum free VRAM was 4.15 GiB and minimum available RAM 26.90 GiB. No swap growth, watchdog warning or fatal diagnostic. Peak full PSI avg10 was 0.02%, CPU 62 °C, GPU junction 54 °C and GPU power 124 W. One nonfatal AMDGPU workqueue notice appeared in the last run.
 
+### Conservative matrix preflight stop
+
+At revision `da72c48`, batch `mega-693edb48fc654c86b401eb2aa702f30c` stopped before model file verification. Its [only attempt](evidence.csv) recorded one creation event, zero samples, no worker and **0/48 chats**. The later matrix covered the first 12K / 20% / off condition. Two subsequent invocations stopped at the history check because the new preflight record displaced the last of the six expected pilot paths. No inference or release occurred.
+
+The same-boot kernel journal showed the integrated GPU initializing at +6.852102 s and the exact priority-4 display REG_WAIT at +7.044013 s, 0.192 s later. At the first check this event was only about 58 seconds old. It correctly failed the 120-second age rule. A later read-only scan found that single advisory and zero blocking faults. No evidence implicated the RX 7900 XTX or the requested context. Keep the existing journal rules.
+
+The CLI now verifies the exact stopped summary and its four artifacts alongside the six pilot runs. It waits until 135 seconds of uptime on fresh boots before starting the first preflight. A new invocation starts at case 1 and retains the prior failure. Any newer attempt still requires review.
+
+### Conservative matrix through case 22
+
+Reviewed `mega-74d56720d9ec473ba478e252029cee26` on base `da72c48` with local changes. All 23 [attempts](evidence.csv) matched the source hashes at review. Rechecked the plans, rendered counts, zero reuse, generated answers, drafting, placement, exit events and recovery. Over 40.0 minutes, 22 chats completed across every 12K cell, 16K at 20% and 40%, then 16K at 60% for low and high. All 22 answers were exact (88/88 durations and 66/66 calculations). Off and xhigh have five results each, low and high six each. The same four target incidents recur, so this is a partial screen with no quality winner.
+
+Every completed worker exited zero with verified release. Minimum free VRAM was 4.76 GiB and available RAM 26.84 GiB. No swap increase or watchdog warnings. Peak CPU 62.125 °C, GPU junction 77 °C, GPU memory 61 °C and full PSI avg10 0.08%. GPU power peaked at 303 W with 12/116 request samples above the configured 272 W cap. These readings were not the stop trigger.
+
+GPU memory began at 42 °C. Its fixed idle limit was therefore 52 °C. End-of-rest readings reached 52 °C by case 10. Case 22 took 100.1 s to cool and its final samples fluctuated between 52 and 53 °C. Case 23 inventory measured 52 °C and the first watchdog sample measured 53 °C. CPU 41.625 °C, GPU edge 41 °C and junction 46 °C all met their idle limits. The single reading stopped dispatch. No worker launched or answer was attempted for case 23. This provides no evidence of an xhigh or context capacity failure.
+
+### Case 23 memory pressure stop
+
+The owner's continuation `mega-174e4289b8dc4b0d9ece40b808fcb690` carried forward the exact 22 rows and stopped in [preflight](evidence.csv). Verified the manifest hashes against the source before this fix, the earlier prompt anchor, both digests, the single creation event and zero samples, loads or chats. The check took 59.18 s and the process read 25.74 GiB from storage. Immediately afterward, full memory PSI avg10 was 51.32% against a 20% critical threshold. Available RAM was 27.76 GiB and free VRAM was 23.96 GiB. CPU was 43.625 °C and GPU memory 38 °C. The stop preceded the cooling check.
+
+PSI measures time stalled under memory pressure. A high recent average can coincide with ample available RAM at the end of the scan. Reading the 33.60 GiB file through the page cache may have caused reclaim stalls. No pre-scan PSI was available for that attempt. There was no matching OOM, I/O failure or GPU reset in the journal around the stop. The same boot later logged a normal system reboot sequence.
+
+Changed the large model verification to aligned direct reads with a 4 MiB buffer. On the subsequent boot, desktop preflight `preflight-cd37ac6c6e764086aa65d20c6700b360` verified all 36,078,191,648 bytes at the pinned digest. Across 39 samples peak full memory PSI avg10 was 0.00%, minimum available RAM 25.85 GiB, and swap-in and swap-out stayed zero. Environment checks matched the first 22 cases. The different boot and cache state limit causal conclusions. Direct verification may change cold load times. Keep the two sessions separate when comparing timings.
+
 ### Next · Conservative matrix
 
-Run `PYTHONPATH=src python3 -B -m llmbench mega --run-48` once from the repository root. The [protocol](protocol.md#phase-4--conservative-matrix) keeps the 37-layer ROCm configuration at or below its confirmed 32K window. Test 12K, 16K, 24K and 32K with 20%, 40% and 60% rendered input at off, low, high and xhigh. These are all four efforts accepted by the installed GGUF template. The service advertises additional settings. High and xhigh have yet to run on this worker. The output budget is now 4,096 tokens for each mode, so compare efforts within this batch.
+Run `PYTHONPATH=src python3 -B -m llmbench mega --resume-26` once from the repository root. The [continuation](protocol.md#reviewed-continuation-from-case-23) starts at 16K / 60% / xhigh, then off, then all 24K and 32K conditions. The owner requested a 30-second minimum and temperatures strictly below 60 °C. These rules apply to the initial rest and 25 gaps between new requests. The original 22 rows retain their measured timing and limits. Allow about 23–30 minutes if most checks pass after 30 seconds. Extra cooling can extend the estimate. The two-hour session limit remains.
 
-Allow roughly 90–125 minutes including 70.5–94 minutes of monitored rest. The estimate assumes roughly 20–30 minutes for integrity checks, worker lifecycles, about 413K input tokens and generation. Previous long inputs processed around 1,650 tokens/s. Generation length at higher effort is unknown. The hard deadline is three hours. The offline preview, linked pilot fingerprint and 149 offline tests passed, including simulated long reasoning, thermal recovery and early stops. No matrix inference yet.
+Replaying all 22 saved cooldowns offline gave three consecutive qualifying readings at the first sample after 30 seconds in every case. The hottest reading at those checks was GPU memory at 54 °C. Live temperatures may differ with less time between requests and longer inputs. No new inference ran during the fix.
 
 1. **Conservative batch.** Review exact scores, retrieval versus arithmetic errors, latency, generated tokens and hardware margins at each condition. Keep all failed runs.
 2. **Realistic batch.** Design only after review. Use the promising settings on unseen application tasks with representative fills and output lengths.

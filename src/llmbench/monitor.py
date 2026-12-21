@@ -27,6 +27,8 @@ DETAIL = re.compile(r"offload|layer.*GPU|ROCm|Vulkan|library=|flash.att|KV cache
 IGPU_INIT = re.compile(r"\[drm\] Initialized amdgpu 3\.64\.0 for 0000:0e:00\.0 on minor \d+")
 IGPU_DISPLAY = ("amdgpu 0000:0e:00.0: [drm] REG_WAIT timeout 1us * 100000 tries "
                 "- optc31_disable_crtc line:145")
+IGPU_INIT_WINDOW_S = 15
+IGPU_MIN_AGE_S = 120
 
 
 def boot_id():
@@ -75,8 +77,8 @@ class Journal:
                 # Raphael initialization. Never reclassify a live or repeated event.
                 if (self.cursor is None and kernel and row.get("PRIORITY") == "4"
                         and message == IGPU_DISPLAY and initialized is not None
-                        and 0 <= stamp - initialized <= 0.5 and 0 < stamp <= 15
-                        and self.start - stamp >= 120):
+                        and 0 <= stamp - initialized <= 0.5 and 0 < stamp <= IGPU_INIT_WINDOW_S
+                        and self.start - stamp >= IGPU_MIN_AGE_S):
                     display_warning = events[-1]
                     display_warning.update(priority=4, igpu_initialized_s=initialized)
         if not last:
