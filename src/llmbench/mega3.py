@@ -1,8 +1,11 @@
 """Owner-selected Mega 3 parts. One fresh, monitored worker per comparison."""
 
 from dataclasses import asdict, dataclass
+import hashlib
 import http.client
 import json
+from pathlib import Path
+import re
 import signal
 from statistics import median
 import subprocess
@@ -14,10 +17,13 @@ from . import desktop, evidence, llama, mega, monitor, profile, quality, realist
 
 K = 1024
 PART_SECONDS = 6 * 3600
+BIS = "3bis"
+REVIEW = Path("configs/mega3-review.json")
 TITLES = {
     1: "Useful context at 64K, 96K and 128K",
     2: "GPU layers, KV precision and MTP at 96K and 128K",
     3: "Reasoning and generation allowance at 64K",
+    BIS: "Bare JSON instructions and matched 96K inputs at 128K",
     4: "192K capacity and retrieval",
     5: "256K capacity and retrieval",
     6: "Full versus partitioned incident exports at 64K",
@@ -33,7 +39,7 @@ SIZES = {"imports": 5, "trace": 22, "ledger": 16, "audit": 12}
 
 @dataclass(frozen=True)
 class Case:
-    part: int
+    part: int | str
     window_k: int
     target: int
     task: str
@@ -48,12 +54,20 @@ class Case:
     old_case: int = 0
 
     @property
+    def revised(self):
+        return self.part in (BIS, 4, 5, 6) and self.task in ("imports", "audit")
+
+    @property
     def anchor(self):
         # Output settings, allocation and effort must never alter user text.
-        return (self.task, self.seed, self.target, self.first, self.width)
+        key = (self.task, self.seed, self.target, self.first, self.width)
+        return key + ("v2",) if self.revised else key
 
     @property
     def chat_limit(self):
+        if self.part == BIS and self.target == 96*K:
+            # At the observed 19 tok/s a full 4K generation plus prefill can exceed 300 s.
+            return 360
         if self.part in (4, 5):
             return 600 if self.part == 4 else 900
         return {4: 300, 8: 300, 16: 480, 32: 900}[self.output_k]
@@ -85,16 +99,27 @@ def cases(part):
             for effort in ("low", "high", "xhigh"):
                 for budget in ((4, 8, 16, 32) if effort == "xhigh" else (4, 8, 16)):
                     yield Case(part, 64, target, task, seed, 37, "q8_0", 2, effort, budget, old_case=old)
+    elif part == BIS:
+        # Change only the instructions on four Part 2 examples. Keep their record counts.
+        for seed, target in enumerate((16*K, 32*K, 96*K), 32001):
+            yield Case(part, 128, target, "imports", seed, 33, "q4_0")
+        yield Case(part, 128, 96*K, "audit", 32003, 33, "q4_0")
+        for task in ("trace", "audit"):
+            yield Case(part, 128, 32*K, task, 34001, 33, "q4_0")
+        for seed in range(34001, 34004):
+            for task in TASKS:
+                yield Case(part, 128, 96*K, task, seed, 33, "q4_0")
     elif part in (4, 5):
         k = 192 if part == 4 else 256
-        for target in [8192] + [round(k*K*f/100) for f in (25, 50, 75, 85)]:
+        targets = {8*K, 96*K, *(round(k*K*f/100) for f in (25, 50, 75, 85))}
+        for target in sorted(targets):
             for seed in range(34001, 34005 if part == 4 else 34004):
                 for task in TASKS:
                     yield Case(part, k, target, task, seed, 33, "q4_0")
     elif part == 6:
         for seed in range(36001, 36004):
             for effort in ("off", "low"):
-                for width, budget in ((96, 16), (24, 8), (8, 4)):
+                for width, budget in ((96, 16), (24, 8), (12, 4), (8, 4)):
                     for first in range(1, 97, width):
                         yield Case(part, 64, 24*K, "audit", seed, 37, "q8_0", 2,
                                    effort, budget, first, width)
@@ -102,15 +127,20 @@ def cases(part):
         raise ValueError("Select parts 1 through 6")
 
 
+def time_limit(part):
+    return 90 * 60 if part == BIS else PART_SECONDS
+
+
 def preview(parts):
-    if not parts or parts != sorted(set(parts)) or any(p not in TITLES for p in parts):
+    if not parts or parts != [p for p in TITLES if p in parts]:
         raise ValueError("Select distinct parts in increasing order")
-    if set(parts) & {1, 2} and set(parts) & {4, 5}:
+    if set(parts) & {1, 2} and set(parts) & {BIS, 4, 5}:
         raise ValueError("Review completed parts 1 and 2 before a separate invocation of parts 4 or 5")
     plans = []
     for part in parts:
         items = list(cases(part))
         plans.append(dict(part=part, title=TITLES[part], chats=len(items),
+                          estimated_hours=0.8 if part == BIS else 4, max_seconds=time_limit(part),
                           windows_k=sorted({c.window_k for c in items}),
                           tasks=sorted({c.task for c in items}), efforts=sorted({c.effort for c in items}),
                           outputs_k=sorted({c.output_k for c in items}),
@@ -118,17 +148,18 @@ def preview(parts):
                           layers_kv_mtp=sorted({(c.layers,c.kv,c.mtp) for c in items}),
                           max_chat_seconds=max(c.chat_limit for c in items)))
     return dict(offline=True, parts=plans, max_chats=sum(p["chats"] for p in plans), retries=0,
-                estimated_hours=4*len(parts), max_seconds_per_part=PART_SECONDS,
-                max_seconds=PART_SECONDS*len(parts), cooldown_s=smoke.COOL_CHECKS,
+                estimated_hours=sum(p["estimated_hours"] for p in plans),
+                max_seconds=sum(p["max_seconds"] for p in plans), cooldown_s=smoke.COOL_CHECKS,
                 below_c=60, final_max_c=70, minimum_free_vram_gib_exclusive=3,
-                prerequisites="2 needs 1. Review 1 and 2 before 4. 5 needs 4. 3 and 6 are independent.")
+                prerequisites="2 needs 1. Review 1 and 2 before 3Bis. 4 needs 3Bis. 5 needs 4. "
+                              "3 and 6 are independent.")
 
 
 def plan_for(c, anchors, previous):
     context = c.window_k*K
     plan = quality.worker(context, c.effort, c.output_k*K, kv=c.kv, layers=c.layers, depth=c.mtp)
     del plan["body"]["messages"]
-    fixture = c.task + ("-v1" if c.task != "audit" else "-ranges-v1")
+    fixture = c.task + ("-ranges" if c.task == "audit" else "") + ("-v2" if c.revised else "-v1")
     plan.update(mega3_part=c.part, matrix=True, scenario=c.task, fixture=fixture, source_workload=fixture,
                 thinking_case=c.task, kv_type=c.kv, fill_pct=100*c.target/context, seed=c.seed,
                 target_prompt_tokens=c.target, tolerance_tokens=min(context//200, c.target//100),
@@ -142,9 +173,15 @@ def plan_for(c, anchors, previous):
     ref = previous["runs"][c.old_case-1] if c.old_case else anchors.get(c.anchor)
     if ref:
         mega.match_input(plan, {c.target: ref})
+    elif c.part == BIS and c.seed in (32001, 32002, 32003):
+        # v2 adds instructions, so its token count and hash must differ from v1.
+        count = anchors[c.anchor[:-1]]["records"]
+        digest = workload.request_data(plan, count)["prompt_sha256"]
+        plan.update(fixed_records=count, expected_prompt_sha256=digest, max_sizing_rounds=1,
+                    tolerance_tokens=context//100)
     elif c.width and c.width != 96:
         # Keep every byte of the incident log unchanged when selecting a different slice.
-        whole = anchors[(c.task, c.seed, c.target, 1, 96)]
+        whole = anchors[(c.task, c.seed, c.target, 1, 96, "v2")]
         count = whole["records"]
         digest = workload.request_data(plan, count)["prompt_sha256"]
         plan.update(fixed_records=count, expected_prompt_sha256=digest, max_sizing_rounds=1,
@@ -175,6 +212,15 @@ def reviewed_mega2(history):
     return controls, final
 
 
+def fence_diagnostic(answer, expected, exhausted):
+    """Diagnose one Markdown wrapper. Never change the strict score or scaling decision."""
+    match = re.fullmatch(r"`{3}json\n(\{.*\})\n`{3}", answer.strip(), re.S)
+    if not match:
+        return None
+    score = quality.score(match[1], expected)
+    return dict(exact=score["correct"] and not exhausted, fields_correct=score["fields_correct"])
+
+
 def row_for(path, plan, result):
     if (result["status"] != "scored" or result["release"] != "verified"
             or result["comparison_id"] != plan["comparison_id"]
@@ -183,7 +229,25 @@ def row_for(path, plan, result):
     row = realistic.measure(path, plan, result)
     row.update(run_id=path.name, number=plan["case_number"], case=plan["mega3_case"],
                status=result["status"], release=result["release"], artifacts_sha256=realistic.worker_hash(path))
+    if plan["mega3_part"] in (BIS, 4, 5, 6):
+        expected = realistic.read(path / "workload.json")["expected"]
+        row["fenced_json"] = fence_diagnostic(result["response"]["answer"], expected, row["exhausted"])
     return row
+
+
+def verify_sources(paths, summaries, sources):
+    """Allow only the reviewed 1–3 archive to cross the implementation change."""
+    old = [(path, b) for path, b in zip(paths, summaries, strict=True) if b["source_sha256"] != sources]
+    if not old:
+        return
+    original = old[0][1]["source_sha256"]
+    if (len(old) != 3 or {b["part"] for _, b in old} != {1, 2, 3}
+            or any(b["source_sha256"] != original for _, b in old)
+            or realistic.read(REVIEW) != dict(
+                prior_source_sha256=realistic.source_digest(original),
+                next_source_sha256=realistic.source_digest(sources),
+                summaries={p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p, _ in old})):
+        raise RuntimeError("Mega 3 evidence or software differs from the reviewed versions")
 
 
 def prior_parts():
@@ -195,19 +259,22 @@ def prior_parts():
     if any(path.stem != b["id"] or b["status"] != "completed" or not b["runs"]
            for path, b in zip(paths, summaries)):
         raise RuntimeError("Interrupted or changed Mega 3 part. Inspect the saved evidence before continuing")
+    sources = realistic.current_sources()
+    verify_sources(paths, summaries, sources)
     summaries.sort(key=lambda b: b["runs"][0]["run_id"])
     count = sum(len(b["runs"]) for b in summaries)
     before = len(history) - count
     if before < 0:
         raise RuntimeError("Missing or incomplete campaign history")
     controls, previous = reviewed_mega2(history[:before])
-    sources = realistic.current_sources()
     known, anchors = {}, {}
     for batch in summaries:
         part = batch["part"]
+        require_parts([part], known)
+        capacity_check(part, known)
         sequence = list(cases(part))
-        if (part in known or len(sequence) != len(batch["runs"]) or batch["source_batch"] != previous["id"]
-                or batch["source_sha256"] != sources or batch["order"] != [asdict(c) for c in sequence]):
+        if (len(sequence) != len(batch["runs"]) or batch["source_batch"] != previous["id"]
+                or batch["max_seconds"] != time_limit(part) or batch["order"] != [asdict(c) for c in sequence]):
             raise RuntimeError("Changed Mega 3 part, schedule or source files")
         for index, (case, row) in enumerate(zip(sequence, batch["runs"], strict=True), 1):
             path = history[before]
@@ -219,7 +286,7 @@ def prior_parts():
             expected = plan_for(case, anchors, previous)
             if (plan["comparison_id"] != batch["id"] or plan["case_number"] != index
                     or plan["comparison_index"] != index or plan["mega3_case"] != asdict(case)
-                    or manifest["source_sha256"] != sources
+                    or manifest["source_sha256"] != batch["source_sha256"]
                     or any(plan[k] != v for k, v in expected.items() if k != "offline")
                     or row_for(path, plan, realistic.read(path / "result.json")) != row):
                 raise RuntimeError("Unverified Mega 3 controls or result")
@@ -235,21 +302,26 @@ def require_parts(parts, known):
     for part in parts:
         if part in done:
             raise RuntimeError(f"Part {part} already completed. No automatic repeats")
-        needs = {2: {1}, 4: {1, 2}, 5: {1, 2, 4}}.get(part, set())
+        needs = {2: {1}, BIS: {1, 2}, 4: {1, 2, BIS}, 5: {1, 2, BIS, 4}}.get(part, set())
         if needs - done:
-            raise RuntimeError(f"Part {part} needs completed parts {sorted(needs - done)}")
+            missing = ", ".join(str(p) for p in TITLES if p in needs - done)
+            raise RuntimeError(f"Part {part} needs completed parts {missing}")
         done.add(part)
 
 
 def capacity_check(part, known):
     if part not in (4, 5):
         return
-    predecessor = 2 if part == 4 else 4
+    predecessor = BIS if part == 4 else 4
     size = 128 if part == 4 else 192
-    rows = [r for r in known[predecessor]["runs"] if r["case"]["window_k"] == size
-            and (r["case"]["layers"], r["case"]["kv"], r["case"]["mtp"]) == CONFIGS[-1]]
+    def controls(number):
+        return [r for r in known[number]["runs"] if r["case"]["window_k"] == size
+                and (r["case"]["layers"], r["case"]["kv"], r["case"]["mtp"]) == CONFIGS[-1]]
+
+    rows = controls(predecessor)
+    groups = [rows, controls(2)] if part == 4 else [rows]
     # Never authorize the next larger allocation on a marginal or unusable control.
-    if (not rows or min(r["free_vram_bytes"] for r in rows) <= 4.5 * desktop.GIB
+    if (any(not group or min(r["free_vram_bytes"] for r in group) <= 4.5 * desktop.GIB for group in groups)
             or not all(any(r["correct"] and r["case"]["task"] == task for r in rows) for task in TASKS)):
         raise RuntimeError(f"Review {size}K results before scaling. Need >4.5 GiB free and an exact "
                            "answer on each task with 33 layers, Q4_0 KV and MTP off")
@@ -262,6 +334,9 @@ def summarize(rows):
                     median_request_s=median(r["chats"][0]["elapsed_s"] for r in group),
                     min_free_vram_gib=min(r["free_vram_bytes"] for r in group)/desktop.GIB)
     summary = {"total": stats(rows)}
+    if "fenced_json" in rows[0]:
+        fenced = [r["fenced_json"] for r in rows if r["fenced_json"]]
+        summary["fenced_json"] = dict(n=len(fenced), exact_inside=sum(d["exact"] for d in fenced))
     for key in ("window_k", "target", "task", "effort", "output_k", "width"):
         summary[key] = {str(value): stats([r for r in rows if r["case"][key] == value])
                         for value in sorted({r["case"][key] for r in rows})}
@@ -289,6 +364,7 @@ def summarize(rows):
 def run(preflight, parts):
     """The owner explicitly selects every part. Never dispatch after a failed attempt."""
     design = preview(parts)
+    invoked = time.monotonic()
     with evidence.locked(review=True):
         (prior, refs, mtp_id, settings, _), previous, known, anchors = prior_parts()
         require_parts(parts, known)
@@ -299,13 +375,13 @@ def run(preflight, parts):
         print(f"Mega 3  |  parts {parts}  |  {design['max_chats']} requests maximum  |  no retries", flush=True)
         for part in parts:
             capacity_check(part, known)
-            started = time.monotonic()
-            deadline = started + PART_SECONDS - realistic.CLEANUP_RESERVE
+            started = invoked if part == parts[0] else time.monotonic()
+            deadline = started + time_limit(part) - realistic.CLEANUP_RESERVE
             items = list(cases(part))
             name = f"mega3-p{part}-" + uuid4().hex
             path = evidence.output_dir("smoke") / (name + ".json")
             batch = dict(id=name, status="incomplete", part=part, selected_parts=parts,
-                         source_batch=previous["id"], source_sha256=sources, max_seconds=PART_SECONDS,
+                         source_batch=previous["id"], source_sha256=sources, max_seconds=time_limit(part),
                          order=[asdict(c) for c in items], runs=[])
             evidence.save(path, batch)
             print(f"Part {part}  |  {TITLES[part]}  |  {path}", flush=True)

@@ -267,25 +267,23 @@ The [six-part experiment](docs/protocol.md#mega-3) runs the selected parts seque
 | 1 | Does low effort preserve the same facts in 64K, 96K and 128K windows? | 90 |
 | 2 | How do GPU layers, Q8/Q4 KV and MTP affect accuracy, headroom and speed at 96K and 128K? | 108 |
 | 3 | Can 4K–32K output budgets rescue difficult reasoning tasks at 64K? | 120 |
+| 3Bis | Can clearer instructions produce directly parseable JSON at 128K? | 15 |
 | 4 | How useful is 192K from 8K input through 85% occupancy? | 60 |
-| 5 | How useful is 256K under the same controls? | 45 |
-| 6 | Does exporting 96 records in groups of 24 or 8 reduce errors? | 102 |
+| 5 | How useful is 256K, including the same 96K inputs? | 54 |
+| 6 | Does exporting 96 records in groups of 24, 12 or 8 reduce errors? | 150 |
 
-From an Ubuntu terminal, close unnecessary apps and other inference clients, leave Ollama running idle and keep the machine awake. Allow roughly four hours per part. Output length, processing speed and cooling determine actual duration. Each part has a six-hour stop and never pads elapsed time.
-
-For about twelve hours, select the first three parts.
+The owner completed parts 1–3. See the [results](docs/state.md#mega-3-results). Part 3Bis is now required before part 4. It changes the instructions on four examples and adds eleven controls. Allow about 45–55 minutes with a 90-minute stop. For a separate review before 192K, run only the following from an Ubuntu terminal. Close unnecessary applications and inference clients, leave Ollama idle and keep the machine awake.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega3 --part1 --part2 --part3 --run
+PYTHONPATH=src python3 -B -m llmbench mega3 --part3Bis --run
 ```
 
-For about four hours use only `--part1`. For about eight hours use `--part1 --part2`. Keep `--run` to authorize the chosen session.
-
-In later invocations omit completed parts. Part 2 requires part 1, which may be in the same command. Parts 3 and 6 can run independently. **Review parts 1 and 2 before 192K.** Compare accuracy, verified KV types, offload, timing and minimum VRAM. A separate command is required. After review, if the evidence supports continuing, the following selection chains the last three parts.
+Alternatively, queue all remaining parts in one command. Allow roughly 13 hours, with at most 90 minutes for 3Bis and six hours each for parts 4–6. Larger inputs have unmeasured costs. Omit any part that has already completed. Part 6 can also run independently.
 
 ```bash
-PYTHONPATH=src python3 -B -m llmbench mega3 --part4 --part 5 --part6 --run
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench mega3 --part3Bis --part4 --part5 --part6 --run
 ```
 
 Parts 4 and 5 also require measured headroom and accuracy at the previous size. A blocked check or operational failure ends the queue. Wrong answers and verified budget misses are recorded once. There is no short mode, automatic retry or resume. To interrupt press Ctrl+C once and wait for cleanup. Preserve the summaries and linked worker folders after any stop or reboot. Inspect them before further testing.

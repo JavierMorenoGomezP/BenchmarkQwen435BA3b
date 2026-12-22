@@ -317,6 +317,25 @@ class Realistic(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Interrupted"):
             mega3.prior_parts()
 
+    def test_qualification_and_conditional_scaling_replay(self):
+        controls = (("prior", {}, "mtp", {}, "short"), {"id": "previous"})
+        def cases(part):
+            window = {1:64, 2:128, mega3.BIS:128, 4:192, 5:256}[part]
+            # The simulated first answer is always wrong. Give each task a clean control.
+            for seed,task in enumerate(("imports", *mega3.TASKS), 34001):
+                yield mega3.Case(part,window,32768,task,seed,33,"q4_0")
+        with patch.object(mega3, "reviewed_mega2",return_value=controls), \
+                patch.object(mega3,"cases",side_effect=cases):
+            self.simulate(parts=["--part1","--part2"])
+            _,plans,calls=self.simulate(parts=["--part3Bis","--part4","--part5"])
+            self.assertEqual(calls,[1,2,3,4]*3)
+            self.assertEqual(plans[4]["rest_started"],
+                             realistic.read(evidence.runs()[11]/"result.json")["cooldown"]["started"])
+            known=mega3.prior_parts()[2]
+            self.assertEqual(list(known),[1,2,mega3.BIS,4,5])
+            self.assertEqual(known[mega3.BIS]["max_seconds"],5400)
+            self.assertEqual(known[4]["screening"]["total"]["exact"],3)
+
     def test_short_workers_reuse_and_one_deferred_retry(self):
         batch,plans,calls=self.simulate()
         self.assertEqual(len(calls),14)

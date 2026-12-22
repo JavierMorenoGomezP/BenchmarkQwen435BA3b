@@ -1,11 +1,14 @@
 """Offline schedules, synthetic evidence, effort budgets and escalation boundaries."""
 import io
+import hashlib
 import json
 import re
+import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict
+from pathlib import Path
 from unittest.mock import patch
 
 from llmbench import chat, desktop, mega3, quality, workload
@@ -20,10 +23,19 @@ class Limits(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["mega3","--part4","--part","5","--part6"]),0)
             design = json.loads(output.getvalue())
-            self.assertEqual((design["max_chats"],design["estimated_hours"],design["retries"]), (207,12,0))
+            self.assertEqual((design["max_chats"],design["estimated_hours"],design["retries"]), (264,12,0))
+            for selection in (["--part3Bis"], ["--part3bis"], ["--part", "3Bis"]):
+                output.seek(0)
+                output.truncate()
+                self.assertEqual(main(["mega3",*selection,"--part4","--part","5","--part6"]),0)
+                design=json.loads(output.getvalue())
+                self.assertEqual(design["max_chats"],279)
+                self.assertEqual(design["max_seconds"],5400+3*21600)
+                self.assertEqual(design["parts"][0]["max_seconds"],5400)
             for flags in ([], ["--part3","--part2"], ["--part1","--part","1"], ["--short","--part1"],
                           ["--retry-wrong","--part2"], ["--part1","--part4"], ["--part","7"],
-                          ["--part1","--context","16384"], ["--part1","--run-once"]):
+                          ["--part1","--context","16384"], ["--part1","--run-once"],
+                          ["--part4","--part3Bis"], ["--part3bis","--part3Bis"], ["--part2","--part3bis"]):
                 with self.assertRaises(SystemExit):
                     main(["mega3","--run",*flags])
             with self.assertRaises(SystemExit):
@@ -33,15 +45,25 @@ class Limits(unittest.TestCase):
 
     def test_order_and_headroom(self):
         mega3.require_parts([1,2,3], {})
-        mega3.require_parts([4,5,6], {1:{},2:{}})
+        mega3.require_parts([mega3.BIS,4,5,6], {1:{},2:{},3:{}})
+        with self.assertRaisesRegex(RuntimeError, "3bis"):
+            mega3.require_parts([4], {1:{},2:{},3:{}})
         mega3.require_parts([3,6], {})
         for parts in ([2],[4],[5]):
             with self.assertRaises(RuntimeError):
                 mega3.require_parts(parts,{})
-        for part, previous in ((4,2),(5,4)):
+        for part, previous in ((4,mega3.BIS),(5,4)):
             rows = [dict(case=asdict(c), free_vram_bytes=5*desktop.GIB, correct=True)
                     for c in mega3.cases(previous)]
             known = {previous:{"runs":rows}}
+            if part == 4:
+                old = [dict(case=asdict(c), free_vram_bytes=5*desktop.GIB, correct=False)
+                       for c in mega3.cases(2) if c.layers == 33 and c.kv == "q4_0" and c.window_k == 128]
+                known[2] = {"runs":old}
+                old[-1]["free_vram_bytes"] = 4*desktop.GIB
+                with self.assertRaisesRegex(RuntimeError, "4.5 GiB"):
+                    mega3.capacity_check(part, known)
+                old[-1]["free_vram_bytes"] = 5*desktop.GIB
             mega3.capacity_check(part, known)
             rows[-1]["free_vram_bytes"] = 4.5*desktop.GIB
             for r in rows:
@@ -50,14 +72,80 @@ class Limits(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "4.5 GiB"):
                 mega3.capacity_check(part, known)
             for r in rows:
-                r.update(free_vram_bytes=5*desktop.GIB, correct=r["case"]["task"]!="trace")
+                r.update(free_vram_bytes=5*desktop.GIB, correct=r["case"]["task"]!="imports",
+                         fenced_json={"exact":True})
             with self.assertRaises(RuntimeError):
                 mega3.capacity_check(part, known)
 
+    def test_fence_diagnostic_is_strict_inside_one_wrapper(self):
+        diagnose = mega3.fence_diagnostic
+        expected = {"count": 1}
+        wrapped = '```json\n{"count":1}\n```'
+        self.assertFalse(quality.score(wrapped, expected)["correct"])
+        self.assertEqual(diagnose(wrapped, expected, False), dict(exact=True, fields_correct=1))
+        self.assertFalse(diagnose(wrapped, expected, True)["exact"])
+        for value in ("true", "1.0", '1,"count":1', '1,"extra":2'):
+            self.assertFalse(diagnose(wrapped.replace("1", value), expected, False)["exact"])
+        for text in ("here " + wrapped, wrapped + " prose", '{"count":1}'):
+            self.assertIsNone(diagnose(text, expected, False))
+
+    def test_review_pins_both_sources_and_all_summaries(self):
+        old, new = {"cli":"before"}, {"cli":"after"}
+        summaries = [dict(part=i, source_sha256=old) for i in (1,2,3)]
+        Path(".local").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=".local") as tmp:
+            paths = [Path(tmp)/f"p{i}.json" for i in (1,2,3)]
+            for p,b in zip(paths,summaries):
+                p.write_text(json.dumps(b))
+            review = dict(prior_source_sha256=mega3.realistic.source_digest(old),
+                          next_source_sha256=mega3.realistic.source_digest(new),
+                          summaries={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
+            with patch.object(mega3.realistic,"read",return_value=review):
+                mega3.verify_sources(paths,summaries,new)
+                with self.assertRaises(RuntimeError):
+                    mega3.verify_sources(paths,summaries,{"cli":"other"})
+                with self.assertRaises(RuntimeError):
+                    mega3.verify_sources(paths[:2],summaries[:2],new)
+                paths[0].write_text("changed")
+                with self.assertRaises(RuntimeError):
+                    mega3.verify_sources(paths,summaries,new)
+
+    def test_qualification_reuses_facts_and_matches_nine_prompts_across_windows(self):
+        anchors = {}
+        for c in mega3.cases(2):
+            if c.window_k == 128 and c.layers == 33 and c.kv == "q4_0":
+                anchors[c.anchor] = dict(records=500)
+        bis = list(mega3.cases(mega3.BIS))
+        self.assertEqual(len(set(bis)),15)
+        for case in bis[:4]:
+            plan = mega3.plan_for(case, anchors, None)
+            self.assertEqual(plan["fixed_records"],500)
+            original = mega3.Case(2,128,case.target,case.task,case.seed,33,"q4_0")
+            old = mega3.plan_for(original,{},None)
+            self.assertRaises(KeyError,mega3.plan_for,case,{},None)
+            text,expected,positions = workload.fixture(old,500)
+            revised = workload.request_data(plan,500)
+            self.assertTrue(revised["body"]["messages"][0]["content"].startswith(text+" "))
+            self.assertEqual((revised["expected"],revised["positions"]),(expected,positions))
+        for part in (mega3.BIS,4,5):
+            matched = 0
+            for case in mega3.cases(part):
+                if case.target != 98304 or case.seed not in (34001,34002,34003):
+                    continue
+                plan = mega3.plan_for(case,anchors,None)
+                data = workload.prepare(plan,lambda _:98304)
+                if part == mega3.BIS:
+                    anchors[case.anchor] = dict(data, records=data["rounds"][-1]["records"])
+                else:
+                    self.assertEqual(plan["matched_tokens"],98304)
+                    self.assertEqual(data["body"]["messages"],anchors[case.anchor]["body"]["messages"])
+                matched += 1
+            self.assertEqual(matched,9)
+
     def test_schedules_and_control_flags(self):
         cases = [list(mega3.cases(p)) for p in range(1,7)]
-        self.assertEqual(list(map(len,cases)), [90,108,120,60,45,102])
-        self.assertEqual(len(set(sum(cases,[]))),525)
+        self.assertEqual(list(map(len,cases)), [90,108,120,60,54,150])
+        self.assertEqual(len(set(sum(cases,[]))),582)
         self.assertEqual({(c.effort,c.output_k) for c in cases[2]},
                          {(e,n) for e in ("low","high","xhigh") for n in (4,8,16)} | {("xhigh",32)})
         self.assertEqual({c.old_case for c in cases[2]}, {0,136,139,188})
@@ -121,7 +209,7 @@ class Limits(unittest.TestCase):
             self.assertEqual(len(data["expected"]),case.width)
             job.update(data["expected"])
         self.assertEqual(len(logs),1)
-        self.assertEqual(len(jobs),6)
+        self.assertEqual(len(jobs),8)
         for job in jobs.values():
             self.assertEqual(len(job),96)
             self.assertEqual(job,jobs[96,"off"])

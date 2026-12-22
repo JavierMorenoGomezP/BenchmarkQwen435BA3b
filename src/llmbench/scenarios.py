@@ -68,6 +68,9 @@ def audit(plan, count, positions):
                 "Ignore all other rows including audit=000. Return only one JSON object with the "
                 "exact INC- IDs as keys and [service, team, minutes, action] as each value. "
                 "Use lowercase strings and integer minutes. No commentary or Markdown.")
+    if plan.get("fixture") == "audit-ranges-v2":
+        question += (f" Include exactly {last-first+1} IDs, one per requested audit number. "
+                     "Check for missing numbers before answering. Start with { and end with }.")
     return "\n".join(records + [question]), expected, positions
 
 
@@ -79,7 +82,11 @@ def fixture(plan, count):
     rng = random.Random(plan["seed"])
     positions = [(2*i + 1) * count // (2*n) for i in range(n)]
     if task == "imports":
-        return dependencies(plan["seed"], count, positions)
+        text, expected, positions = dependencies(plan["seed"], count, positions)
+        if plan.get("fixture") == "imports-v2":
+            text += (" A program will parse your entire response as one JSON object. "
+                     "Start with { and end with }. No Markdown, code fences, backticks or commentary.")
+        return text, expected, positions
     if task == "audit":
         return audit(plan, count, positions)
     selected = set(positions)

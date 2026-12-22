@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-22 · Phase 4.** [Mega 2](#mega-2-results) completed 268/268 cases. Low effort is the leading candidate for short, verifiable reasoning with the standalone worker. No effort passed the bulk export task. [Mega 3](#mega-3-ready-for-the-owner) is implemented and tested offline. No Mega 3 inference or final default yet.
+**2026-12-22 · Phase 4.** [Mega 3 parts 1–3](#mega-3-results) completed 318 requests with verified release. Low effort with a 4K generation budget is the starting candidate. At 64K, xhigh with 8K output warrants consideration for harder tasks. No final default yet. Run 3Bis before 192K.
 
 ## Progress and next decision
 
@@ -19,7 +19,8 @@
 | 4 · Mega 1 | All four efforts passed 12/12 conditions each. The longest output was 268 tokens. |
 | 4 · Mega 2 rehearsal | All 11 workers exited cleanly. The warm requests reused 6,545 tokens each. Three isolated chats exhausted their output budgets. |
 | 4 · Mega 2 | Verified all 268 cases and 91 deferred repeats. No repeat fixed an error. |
-| Next · Phase 4 | Run Mega 3 parts 1–3. Review parts 1 and 2 before testing 192K. |
+| 4 · Mega 3 parts 1–3 | Verified 318/318 releases and 190 strict answers. Markdown fences alone accounted for 87 failures. |
+| Next · Phase 4 | Qualify clearer output instructions at 128K in part 3Bis, then conditionally test 192K and 256K. |
 
 ## Local evidence
 
@@ -312,15 +313,65 @@ At 20/40/60/75/85% fill, low solved 7/7/9/6/8 of ten ledger and trace requests r
 
 **Hardware.** All 359 scored workers exited zero and verified release. Across 38,677 watchdog samples there were no warnings, fatal faults, swap usage or full memory PSI avg10 activity. Minimum available RAM was 26.42 GiB. Peaks were CPU 71.9 °C, iGPU 53 °C, dGPU edge 59 °C, junction 83 °C and memory 74 °C. Peak sampled GPU power was 331 W with a configured 272 W cap. In first chats with visible answers 831/7,355 samples before text and 0/1,501 later samples exceeded the cap. This does not measure sustained power. Nonfatal SVM workqueue and desktop cursor messages were logged. Mega 2 stops at the 3 GiB warning. The separate 2 GiB critical floor was never approached in this series.
 
-### Mega 3 ready for the owner
+### Mega 3 results
 
-The [six-part protocol](protocol.md#mega-3) includes the original 36 matched 64K–128K comparisons plus three more seeds per task. It also tests six placement/cache configurations, output budgets to 32K, conditional 192K and 256K limits and partitioned incident exports. No short mode or automatic retries. The same thermal schedule applies between cases and across chained parts.
+The owner ran parts 1–3 on the installed Q4_K_M model with the standalone ROCm0 worker. See [grouped results](evidence.csv), [pinned summaries](../configs/mega3-review.json) and the [protocol](protocol.md#mega-3). Checked the saved plans, hashes, expected answers, worker exits and recovery. The runs processed 11,780,894 input and 463,897 generated tokens including reasoning over 9 h 59 min 45 s of combined part time. The same examples recur across conditions. These counts describe the workload and cannot estimate general coding accuracy.
 
-Run `PYTHONPATH=src python3 -B -m llmbench mega3 --part1 --part2 --part3 --run` once for the first 318 requests, or choose a shorter session using the [terminal instructions](../README.md#phase-4--mega-3). Inspect the results from parts 1 and 2 before a separate invocation of parts 4 and 5. Part 6 can run independently. Do not select an already completed part.
+| Part | Elapsed | Strict JSON exact | Exact allowing one JSON fence | Budget spent before visible text | Min free VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 · Context | 3 h 11 min | 51/90 | 80/90 | 2 | 4.76 GiB |
+| 2 · Configuration | 3 h 19 min | 57/108 | 93/108 | 0 | 3.26 GiB |
+| 3 · Reasoning | 3 h 30 min | 82/120 | 104/120 | 10 | 3.79 GiB |
+| Total | 10 h | 190/318 | 277/318 | 12 | 3.26 GiB |
 
-The four-hour estimates assume roughly 10–12 s overhead per worker and 40–90 s cooling once warm. Long input processing, especially beyond 128K, and actual reasoning length remain uncertain. The six-hour limit per part is a stop, with no attempt to fill spare time.
+**Formatting.** An application parsing the entire response as JSON could use 190 exact answers. Of the 96 Python import replies, 88 used one Markdown json code fence and 87 of those contained the exact object. One gave 1440 instead of 1456. The eight bare replies were exact. This explains the 0/66 strict import score across parts 1 and 2 and why the original 192K check blocked. The diagnostic applies the same strict scorer inside a single whole-answer fence. All official scores remain unchanged. After accounting for those 87 formatting failures, 29 responses still had other errors and 12 hit the output limit.
 
-All 185 offline tests passed. Checked all 525 planned requests with synthetic token counts and regenerated keys, including the three pinned Mega 2 prompts. Verified the saved history back through the reviewed case 235 recovery. The earlier unverified release remains intact. Local server help lists Q4_0 support for target and draft K/V. Compatibility, memory margins and timing under these new loads require measurement. No real inference was run during implementation.
+**Machine.** All 318 workers exited cleanly and released memory. Across 35,824 samples there were no recorded resource warnings or new blocking faults. Available RAM stayed at or above 26.62 GiB with no sampled swap increase or full memory PSI avg10 pressure. Peak CPU was 74.75 °C, GPU edge 59 °C, junction 84 °C, memory 74 °C and iGPU 54 °C. Nine SVM messages were nonfatal. GPU power readings exceeded the reported 272 W cap in 2,495 of 35,824 samples and peaked at 345 W. The logs do not explain this difference or establish sustained draw at the peak.
+
+#### Part 1 · Allocating space versus filling it
+
+At low effort, 35 layers, Q8_0 KV, MTP off and 4K output, the same 15 inputs around 32K gave identical visible answers at all three window sizes. Each group scored 10/15 strict and 15/15 with fence diagnosis. Median requests took 39.3, 39.4 and 39.3 s. Minimum free VRAM for those groups fell from 5.90 to 5.34 to 4.76 GiB. Reserving extra space cost memory without a measurable speed benefit here.
+
+| Window | Input at 75% | Median request | Exact cache traces | Exact 12-record audits | Strict total | Allowing one fence |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 64K | 48K | 54.9 s | 4/5 | 5/5 | 9/15 | 14/15 |
+| 96K | 72K | 76.9 s | 3/5 | 5/5 | 8/15 | 13/15 |
+| 128K | 96K | 106.3 s | 0/5 | 4/5 | 4/15 | 8/15 |
+
+The largest evaluated prompt was 98,374 tokens. At 96K input, median time to first visible text among responses with text was 96.6 s. The audit task held up better than cache reasoning, with 359/360 correct records across all 30 audits. Part 2 solved a different 96K trace under all six configurations. This rules out a universal failure threshold at 96K. Prefer an input near 32K for the tested reasoning tasks when possible and validate larger inputs per workload.
+
+#### Part 2 · Placement and KV cache
+
+Each configuration saw the same 18 cases. The KV type affects the runtime cache. The installed model weights stayed fixed. MTP 2 uses two-token speculative drafting.
+
+| GPU layers / KV / MTP | Strict | Allowing one fence | Median request | Median generation tok/s | Min free VRAM GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 35 / Q8 / off | 12 | 18 | 43.3 s | 38.0 | 4.77 |
+| 37 / Q8 / off | 10 | 16 | 39.2 s | 42.1 | 3.87 |
+| 35 / Q8 / 2 | 9 | 15 | 33.9 s | 57.7 | 3.26 |
+| 35 / Q4 / 2 | 7 | 13 | 33.2 s | 58.0 | 4.02 |
+| 33 / Q8 / off | 8 | 14 | 50.2 s | 30.8 | 5.89 |
+| 33 / Q4 / off | 11 | 17 | 53.5 s | 28.1 | 6.50 |
+
+35/Q8/off had the strongest results in this small comparison. Drafting accelerated generation but 35/Q8/2 came within 0.26 GiB of the 3 GiB stop. Keep 33/Q4/off for the larger-window capacity test. It left the most room with 6/6 exact traces and 5/6 exact audits. Five configurations missed the same incident in the 96K audit. The data are too sparse to attribute this error solely to KV quantization.
+
+#### Part 3 · Effort and output at 64K
+
+Each row below describes the same 12 prompts per output allowance using 37 layers, Q8_0 KV and MTP 2. A budget includes reasoning before visible text.
+
+| Effort | Output K | Strict exact /12 | Allowing one fence /12 | Budget stops | Median request |
+| --- | --- | --- | --- | --- | --- |
+| low | 4, 8, 16 | 8, 8, 8 | 11, 11, 11 | 0, 0, 0 | about 25 s |
+| high | 4, 8, 16 | 3, 7, 8 | 6, 10, 11 | 5, 1, 0 | about 61 s |
+| xhigh | 4, 8, 16, 32 | 7, 11, 11, 11 | 8, 12, 12, 12 | 4, 0, 0, 0 | about 35 s |
+
+Low used at most 1,384 tokens, high 9,504 and xhigh 7,634. All xhigh answers were byte-identical across 8K, 16K and 32K. Low/4K and xhigh/8K both solved all three pinned Mega 2 examples. Keep low/4K for the controlled capacity study. Xhigh/8K is promising for harder tasks at 64K, with only 12 examples and no matching large-input evidence.
+
+#### Next owner run
+
+Use the [terminal commands](../README.md#phase-4--mega-3). Part 3Bis has 15 requests, about 45–55 minutes with a 90-minute stop. It qualifies revised instructions and creates nine identical 96K inputs across three allocations. For 192K require at least one directly usable answer on each task in 3Bis and more than 4.5 GiB free across both 128K controls with 33/Q4/off. Apply the same strict quality and memory rule to part 4 before 256K. Passing permits an experiment, not a recommendation. Part 6 independently compares exporting 96 records in groups of 96, 24, 12 or 8. Its 12-record condition tests whether the strong part 1 result transfers to a denser log.
+
+The full remaining queue is 279 requests with no retries, about 12.8 hours estimated and 19.5 hours of combined limits. The timing beyond 128K is extrapolated. Hardware protections and temperature checks remain in force. All 189 offline tests passed, including simulated chaining and replay. Regenerated the 279 planned prompts with synthetic token counts and checked the saved history locally. No new inference during this review.
 
 ### What the installed model uses
 

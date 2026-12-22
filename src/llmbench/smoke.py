@@ -235,6 +235,8 @@ def request(plan, record, result, watcher, server=None):
     print(f"Sending {case} request. Ctrl+C cancels the client.", file=sys.stderr, flush=True)
     # Longer monitored requests are scoped to the reviewed Mega 3 plans.
     cap = 900 if plan.get("mega3_part") in (3, 4, 5, 6) else REQUEST_SECONDS
+    if plan.get("mega3_part") == "3bis":
+        cap = 360
     deadline = time.monotonic() + min(cap, plan["timeout_seconds"])
     try:
         worker_sample(server, record, result, "chat")
