@@ -100,6 +100,8 @@ def main(argv=None):
     parser.add_argument("--run-48", action="store_true", help="Authorize only the conservative 48-request matrix")
     parser.add_argument("--resume-26", action="store_true", help="Authorize only reviewed mega cases 23 through 48")
     parser.add_argument("--short", action="store_true", help="Select the 20-minute Mega 2 rehearsal")
+    parser.add_argument("--resume-235", action="store_true",
+                        help="Continue the reviewed Mega 2 stop at case 235, including deferred rechecks")
     parser.add_argument("--run", action="store_true", help="Authorize the selected Mega 2 plan")
     parser.add_argument("--retry-wrong", action="store_true", help="Recheck scored mistakes once after first-pass coverage")
     parser.add_argument("--run-three", action="store_true",
@@ -110,14 +112,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "mega2":
         if any(value is not None and value is not False for key, value in vars(args).items()
-               if key not in ("action", "run", "short", "retry_wrong")):
-            parser.error("mega2 accepts only --short, --run and --retry-wrong")
+               if key not in ("action", "run", "short", "retry_wrong", "resume_235")):
+            parser.error("mega2 accepts only --short, --resume-235, --run and --retry-wrong")
+        if args.resume_235 and args.short:
+            parser.error("The continuation is only for the full Mega 2 campaign")
+        if args.resume_235 and args.run and not args.retry_wrong:
+            parser.error("The reviewed continuation requires --retry-wrong to preserve the original queue")
         if not args.run:
-            print(json.dumps(realistic.preview(args.short, args.retry_wrong), indent=2))
+            design = realistic.resume_preview() if args.resume_235 else realistic.preview(args.short, args.retry_wrong)
+            print(json.dumps(design, indent=2))
             return 0
         args.engine = "llama.cpp"
-    elif args.run or args.short or args.retry_wrong:
-        parser.error("--run, --short and --retry-wrong apply only to mega2")
+    elif args.run or args.short or args.retry_wrong or args.resume_235:
+        parser.error("--run, --short, --resume-235 and --retry-wrong apply only to mega2")
     if (args.run_48 or args.resume_26) and args.action != "mega":
         parser.error("--run-48 and --resume-26 apply only to mega")
     if args.action == "mega":
@@ -223,7 +230,7 @@ def main(argv=None):
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
             if args.action == "mega2":
-                return realistic.run(preflight, short=args.short, retry=args.retry_wrong)
+                return realistic.run(preflight, short=args.short, retry=args.retry_wrong, resume=args.resume_235)
             if args.action == "mega":
                 return mega.run(preflight, resume=args.resume_26)
             if args.action == "thinking":

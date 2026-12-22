@@ -136,7 +136,7 @@ The [comparison](docs/protocol.md#fixed-input-comparison) stops at the first fai
 
 #### Final comparison for this desktop (completed through request 9)
 
-The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. The JSON and Python comparisons are complete. The [full Mega 2 run](#phase-4--mega-2) is next. The original command below is retained for reproducibility.
+The saved batch stopped on a wrong answer at 128K. The 32K pairs passed. Leave the Step A evidence intact. The JSON and Python comparisons are complete. See the [Mega 2 results](docs/state.md#mega-2-results). The original command below is retained for reproducibility.
 
 The 37-layer candidate passed the short comparison. Preview the final placement batch offline with `PYTHONPATH=src python3 -B -m llmbench confirm`. Close unnecessary programs, leave Ollama idle, then run this once from a terminal.
 
@@ -234,7 +234,7 @@ The [pilot results](docs/state.md#phase-4--thinking-pilot-results) are complete.
 
 The [realistic workload protocol](docs/protocol.md#mega-2) compares 16K to 64K, 20% to 85% input fill and all four reasoning efforts. It adds a long export, a few matched configuration checks and a three-chat resident worker. The installed model, existing Python standard library and local llama.cpp runtime suffice.
 
-The [rehearsal](docs/state.md#mega-2-rehearsal-results) is complete. Skip to the full command below. Close unnecessary applications and other inference clients, leave Ollama running idle and keep the machine awake. Use an Ubuntu terminal. Preview either plan offline by leaving out `--run`.
+The [rehearsal](docs/state.md#mega-2-rehearsal-results) and [full campaign](docs/state.md#mega-2-results) are complete. All 268 cases and 91 deferred rechecks finished across two sessions. The commands below document past runs. Preview either plan offline by leaving out `--run`.
 
 The original rehearsal command is recorded here for reference.
 
@@ -245,7 +245,7 @@ PYTHONPATH=src python3 -B -m llmbench mega2 --short --retry-wrong --run
 
 The rehearsal took 19 min 26 s including the integrity scan. All 11 cases and 13 planned chats completed. The 20-minute limit left too little time for the optional recheck. The full command verifies the reviewed rehearsal and software hashes. A timeout or operational stop leaves the full run blocked for review.
 
-After reviewing the rehearsal, explicitly authorize the separate full run with
+The original full run used this command.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&

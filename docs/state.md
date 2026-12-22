@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-21 · Phase 4.** The [Mega 2 rehearsal](#mega-2-rehearsal-results) completed 11/11 cases and 13/13 planned chats with verified release. Five answers were exact. Several tasks exposed output budget or format problems. The full Mega 2 comparison is ready for the owner. No general default has been selected.
+**2026-12-22 · Phase 4.** [Mega 2](#mega-2-results) completed 268/268 cases. Low effort is the leading candidate for short, verifiable reasoning with the standalone worker. No effort passed the bulk export task. The next decision is a controlled comparison of useful context through 128K. No final default or Ollama profile yet.
 
 ## Progress and next decision
 
@@ -18,7 +18,8 @@
 | 4 · Thinking pilot | Low improved all three answers at the cost of longer waits. |
 | 4 · Mega 1 | All four efforts passed 12/12 conditions each. The longest output was 268 tokens. |
 | 4 · Mega 2 rehearsal | All 11 workers exited cleanly. The warm requests reused 6,545 tokens each. Three isolated chats exhausted their output budgets. |
-| Next · Phase 4 | Run the full 268-case comparison of window, fill and effort, including eight diagnostic cases. |
+| 4 · Mega 2 | Verified all 268 cases and 91 deferred repeats. No repeat fixed an error. |
+| Next · Phase 4 | Review the proposed 64K, 96K and 128K comparison before implementation. |
 
 ## Local evidence
 
@@ -280,15 +281,40 @@ GPU memory governed the waits. Case 9 peaked at 83 °C junction and 70 °C memor
 
 Across 1,128 watchdog samples, available RAM stayed at or above 24.69 GiB rounded and free VRAM at or above 3.82 GiB rounded. Zero swap usage, zero full memory PSI avg10, no resource warnings or fatal events. CPU peaked at 62.1 °C, iGPU 52 °C, GPU edge 58 °C and sampled power 316 W. The isolated boot display advisory and one nonfatal AMD SVM workqueue message in case 3 were recorded. VS Code's impact on timing and headroom cannot be isolated without a paired run. These observations support proceeding with other applications closed.
 
-### Next · Full Mega 2
+### Mega 2 results
 
-Run `PYTHONPATH=src python3 -B -m llmbench mega2 --retry-wrong --run` once from this root. Follow the [protocol](protocol.md#mega-2). Keep 260 primary comparisons and eight diagnostic cases, 272 initial chats. Recheck eligible incorrect answers once after first-pass coverage, at most 538 chats total. Preserve resource stops, the 720 s case timer and 300 s chat timer. No automatic resume. Review the saved results before any further experiment.
+The owner completed `mega2-full-a1bb69d3c969496f9f8aeeb9c493970d` under the [protocol](protocol.md#mega-2). Its summary SHA-256 is `11650726bbf2d7fab68ee02aa574656b5fed8dc8e33a8be181f3cf3daf22ff13`. The first 234 rows match `mega2-full-2fc552c947bc45d89047abf306280f94`. Original case 235 scored 6/7 and exited zero. RAM and VRAM returned, but 460 KiB of net swap prevented verified release. It remains a separate failed attempt. After review and a new boot the authorized repeat scored 6/7 again with verified release. All 91 deferred rechecks ran. The two benchmark sessions took 10 h 49 min combined, excluding the gap between boots.
 
-Allow about 9–13 hours before rechecks. The planning range uses 5.91 million target input tokens at 1,600 tokens/s, roughly 64 generated tokens/s with MTP and 45 without it, 10 s overhead per worker and 60–100 s cooling per chat once warm. It assumes 450–650, 1,200–1,700, 2,200–3,200 and 3,200–4,000 generated tokens across ascending efforts for ledger and trace, and 1,800–2,200 off or 5,700–7,800 thinking for exports, clipped to each budget. Each 50 extra chats at a similar mix adds about 1.5–2.5 hours. The owner allowed longer execution. The 24-hour limit includes rechecks. Completion remains subject to duration, environment and resource checks.
+Verified the stopped batch, ordered plan, worker fingerprints, fixture text, regenerated answer keys, scores and retry queue. The [ledger](evidence.csv) groups primary cases by task and effort. The 268 first-pass cases include 260 primary comparisons, six configuration variants and two three-chat resident cases. Of 268 cases, 102 were exact, 93 completed with errors and 73 reached the output limit. The scored data contain 272 initial chats plus 91 rechecks. The original failed attempt is additional. Count only the 260 primary comparisons when comparing efforts. There are 52 distinct synthetic prompts, including 40 ledger and trace prompts. Reused prompts and small cells limit generalization.
 
-Offline validation passed all 175 tests, both previews and the full prerequisite check on the saved history. The [reviewed source change](../configs/mega2-review.json) extends the overall deadline, tightens first sizing for shared targets, reports per-chat scores and cooldown details, and binds the exact rehearsal to the reviewed code. No new inference was run during review.
+| Effort | Ledger exact /25 | Trace exact /25 | Export exact /15 | All exact /65 | At limit /65 | Median request | Median ledger and trace request |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Off | 0 | 0 | 0 | 0 | 2 | 15.18 s | 12.23 s |
+| Low | 20 | 17 | 0 | 37 | 15 | 31.45 s | 26.98 s |
+| High | 18 | 15 | 0 | 33 | 26 | 53.20 s | 43.02 s |
+| Xhigh | 10 | 17 | 0 | 27 | 30 | 53.19 s | 41.91 s |
 
-Review the rehearsal before the full run. Reserve 96K, 128K, denser inputs and limits testing for a separate Mega 3 decision. Revisit the old 128K retrieval failure. Later freeze a candidate and confirm on unseen inputs, repeated cold and warm runs and a normal desktop session. The standalone worker findings cannot validate the original Ollama service. No daily profile or AI-Context.md yet.
+- **Quality.** Across primary cases, 97 exact, 90 completed wrong and 73 at budget, including 71 with no visible text. Low solved 37/50 ledger and trace cases, 30/40 after deduplicating prompts. It returned all 50 in the required schema and matched 296/325 fields. High solved eight of the 13 low mistakes but missed 12 that low solved. For these two tasks high was exact on 33/39 non-exhausted answers, with 11 additional length stops. No general accuracy claim follows. Off passed the narrower Mega 1 task but missed these harder computations even with valid JSON on 43/50.
+- **Export.** All 45 reasoning runs used the entire 6,272–8,192 allowance without visible text. Off returned visible text 15/15 times, including two truncations. Some outputs contained duplicate keys, surrounding text or invented IDs. At best 94/96 records passed strict scoring. Approximately half of all primary chat time went to exports. Test smaller chunks and deterministic validation separately.
+- **Repeatability.** All 91 cold, same-input rechecks at temperature zero reproduced the identical visible answer, costing about 2 h 9 min with waits. Never count them as independent accuracy evidence. Prefer an independently verified change of approach to an identical repeat.
+
+| Window | Low exact on ledger and trace | Low median request on those tasks | Lowest free VRAM across primary cases | GPU KV buffers including draft |
+| --- | ---: | ---: | ---: | ---: |
+| 16K | 7/10 | 19.8 s | 4.77 GiB | 212.5 MiB |
+| 24K | 8/10 | 24.5 s | 4.62 GiB | 318.8 MiB |
+| 32K | 7/10 | 27.4 s | 4.48 GiB | 425 MiB |
+| 48K | 9/10 | 39.1 s | 4.17 GiB | 637.5 MiB |
+| 64K | 6/10 | 46.9 s | 3.80 GiB | 850 MiB |
+
+At 20/40/60/75/85% fill, low solved 7/7/9/6/8 of ten ledger and trace requests respectively. Their median times rose from 19.2 to 41.5 s. Across all efforts the same tasks had 1/3/5/6/11 length stops per 40 cases at those fills. High occupancy can reduce the output allowance. Different target lengths change the input examples. With identical prompt and effort, all 44 groups shared the same visible output across allocations, including 12 groups without visible text. Comparing largest to smallest allocation within each group, median relative request time increased 0.2% and median free VRAM fell 0.45 GiB. Maximum actual prompt was 55,731 tokens.
+
+**Configuration.** In paired low ledger checks at 16K and 32K, 37 layers, Q8_0 and MTP 2 generated 74.7 and 72.4 tokens/s. Disabling MTP gave 47.4 and 45.8 and recovered 0.93–1.01 GiB. Using 35 layers gave 62.0 and 60.1 and recovered 0.90 GiB. F16 KV gave 77.0 and 74.6 and cost 0.23–0.29 GiB. At 32K the baseline and no-MTP answers scored 5/6 while 35 layers and F16 scored 6/6. Two pairs cannot establish quality superiority. Resident off-effort workers reused 6,567 and 13,094 prompt tokens. First text fell from 3.88 and 7.35 s to about 0.08 s. None of the six resident answers were exact.
+
+**Hardware.** All 359 scored workers exited zero and verified release. Across 38,677 watchdog samples there were no warnings, fatal faults, swap usage or full memory PSI avg10 activity. Minimum available RAM was 26.42 GiB. Peaks were CPU 71.9 °C, iGPU 53 °C, dGPU edge 59 °C, junction 83 °C and memory 74 °C. Peak sampled GPU power was 331 W with a configured 272 W cap. In first chats with visible answers 831/7,355 samples before text and 0/1,501 later samples exceeded the cap. This does not measure sustained power. Nonfatal SVM workqueue and desktop cursor messages were logged. Mega 2 stops at the 3 GiB warning. The separate 2 GiB critical floor was never approached in this series.
+
+### Proposed Mega 3 decision
+
+Is longer context useful on matched developer tasks? Compare 64K, 96K and 128K with low effort, 35 GPU layers, Q8_0 KV and MTP off for headroom. Use a fixed 32K prompt and a 75%-filled version per window with the same relevant facts, 4,096 output tokens and no identical rechecks. Three tasks and two fresh seeds give 36 requests. Include a cross-file dependency lookup, a cache trace and an incident extraction patterned on the earlier 128K error. Hold relevant records fixed while adding distractors. Require complete outputs, exact scoring, verified recovery and unchanged resource stops. Review each window before increasing it. Defer 192K and 256K pending measured buffer growth and quality at 128K. This is a proposal only. The original unverified stop must remain separate from any new campaign authorization.
 
 ### What the installed model uses
 

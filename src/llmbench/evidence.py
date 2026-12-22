@@ -153,6 +153,13 @@ def passing_smoke(plan, *, scaling=False, prose_review=None):
     raise RuntimeError("No matching verified cold smoke pass for repeatability")
 
 
+def check_resolved(paths):
+    for path in paths:
+        result = path / "result.json"
+        if not result.exists() or json.loads(result.read_text())["release"] == "unverified":
+            raise RuntimeError(f"Unresolved attempt {path}. Inspect evidence and logs before further work")
+
+
 @contextmanager
 def locked(*, review=False):
     directory = output_dir("smoke")
@@ -161,10 +168,8 @@ def locked(*, review=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another smoke test holds the run lock") from None
-        for path in ([] if review else runs()):
-            result = path / "result.json"
-            if not result.exists() or json.loads(result.read_text())["release"] == "unverified":
-                raise RuntimeError(f"Unresolved attempt {path}. Inspect evidence and logs before further work")
+        if not review:
+            check_resolved(runs())
         yield
 
 
@@ -230,8 +235,6 @@ def resolve_unverified():
 
 
 def _resolve_unverified():
-    from . import smoke
-
     history = runs()
     if not history:
         return "No smoke attempts recorded."
@@ -257,6 +260,20 @@ def _resolve_unverified():
         if (len(worker) != 2 or not worker[0][1]
                 or worker != [("worker_started", worker[0][1]), ("worker_exited", worker[0][1])]):
             return "Owned worker exit unverified. Inspect server.log and events.jsonl."
+    observation = observe_idle(plan["boot"], result["baseline"], result.get("journal_advisories", []))
+    if isinstance(observation, str):
+        return observation
+    result["release"] = "reviewed-idle"
+    result["resolution"] = dict(observation,
+        method="post-failure stable-idle review; not a passing inference or verified full release")
+    save(result_path, result)
+    return f"Marked {path.name} reviewed-idle; inference remains failed and residual swap is recorded."
+
+
+def observe_idle(boot, baseline, advisories):
+    """Observe this boot without changing the historical verdict or writing any files."""
+    from . import smoke
+
     caps = {}
     journal = monitor.Journal()
     initial_swap_pages = None
@@ -270,13 +287,13 @@ def _resolve_unverified():
         if previous is not None and now - previous >= 4:
             return "Stale recovery observation."
         previous = now
-        if monitor.boot_id() != plan["boot"]:
+        if monitor.boot_id() != boot:
             return "Boot changed during recovery review."
         events = []
         journal.poll(events)
         if any(event["fatal"] for event in events):
             return "Journal fault during recovery review."
-        if stable_since is None and [e for e in events if e.get("advisory")] != result.get("journal_advisories", []):
+        if stable_since is None and [e for e in events if e.get("advisory")] != advisories:
             return "Recovery journal differs from the original boot screen."
         if monitor.ollama.models("/api/ps"):
             return "Model is still loaded; cleanup is unresolved."
@@ -289,7 +306,7 @@ def _resolve_unverified():
         if faults or warnings:
             return f"Resource recovery is not clean: {' / '.join(faults + warnings)}"
         sample = smoke.readings(host)
-        if not smoke.headroom_recovered(result["baseline"], sample):
+        if not smoke.headroom_recovered(baseline, sample):
             return "RAM or VRAM headroom has not recovered to the recorded baseline tolerance."
         swap_pages = (sample["swap_in_pages"], sample["swap_out_pages"])
         if initial_swap_pages is None:
@@ -310,12 +327,10 @@ def _resolve_unverified():
         if now - stable_since >= RESOLUTION_SECONDS:
             break
         time.sleep(min(1, max(0, RESOLUTION_SECONDS - (time.monotonic() - stable_since))))
-    if monitor.boot_id() != plan["boot"]:
+    if monitor.boot_id() != boot:
         return "Boot changed during recovery review."
     swap_used = sample["swap_used_bytes"]
-    result["release"] = "reviewed-idle"
-    result["resolution"] = {
-        "method": "post-failure stable-idle review; not a passing inference or verified full release",
+    return {
         "stable_observation_seconds": RESOLUTION_SECONDS,
         "boot_unchanged": True,
         "model_loaded": False,
@@ -327,5 +342,3 @@ def _resolve_unverified():
         "swap_used_nonincreasing": True,
         "residual_swap_used_bytes": swap_used,
     }
-    save(result_path, result)
-    return f"Marked {path.name} reviewed-idle; inference remains failed and residual swap is recorded."

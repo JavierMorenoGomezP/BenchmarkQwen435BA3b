@@ -2,10 +2,12 @@
 
 from collections import Counter
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import signal
 from statistics import median
+import subprocess
 import sys
 import time
 from uuid import uuid4
@@ -27,6 +29,9 @@ SHORT = (
 FILES = ("manifest.json", "inventory.json", "workload.json", "server.log", "events.jsonl", "result.json")
 CLEANUP_RESERVE = 30
 FULL_SECONDS = 24 * 3600
+RESUME_SECONDS = 16 * 3600
+CARRIED = 234
+QUEUED = 81
 REVIEW = Path("configs/mega2-review.json")
 
 
@@ -104,6 +109,18 @@ def preview(short=False, retry=False):
                 selection=rows if short else "All paired tasks, eligible exports and two diagnostic panels")
 
 
+def resume_preview():
+    remaining = schedule()[CARRIED:]
+    # All resident panels are complete. Each remaining case has just one chat.
+    return dict(offline=True, mode="full", source_batch=profile.MEGA2_STOP,
+                first_case=CARRIED + 1, carried_cases=CARRIED, cases=len(remaining),
+                first_pass_chats=len(remaining), prior_rechecks=QUEUED,
+                max_retries=QUEUED + len(remaining), max_chats=QUEUED + 2 * len(remaining),
+                max_seconds=RESUME_SECONDS, idle_review_s=evidence.RESOLUTION_SECONDS,
+                max_case_seconds=mega.CASE_SECONDS, cleanup_reserve_s=CLEANUP_RESERVE,
+                selection=remaining)
+
+
 def worker_hash(path):
     digest = hashlib.sha256()
     for name in FILES:
@@ -157,8 +174,9 @@ def short_history(history):
     return history[:-len(rows)], name
 
 
-def prerequisites(short):
-    history = evidence.runs()
+def prerequisites(short, history=None):
+    if history is None:
+        history = evidence.runs()
     rehearsal = None
     if not short:
         history, rehearsal = short_history(history)
@@ -170,6 +188,76 @@ def prerequisites(short):
             or any(r["status"] != "scored" or r["release"] != "verified" for r in matrix["runs"])):
         raise RuntimeError("Unverified Mega 1 completion")
     return prior, refs, mtp, settings, rehearsal
+
+
+def continuation():
+    """Under the review lock, accept only the manually reviewed swap timeout."""
+    history = evidence.runs()
+    evidence.check_resolved(history[:-1])
+    count = CARRIED + 1
+    source = evidence.reviewed_batch(history[-count:], profile.MEGA2_STOP,
+                                     profile.MEGA2_STOP_SHA256, "stopped", count)
+    previous = prerequisites(False, history[:-count])
+    rows = source["runs"][:-1]
+    queue = [r["number"] for r in rows if not r["correct"] and not r["exhausted"]
+             and r["spec"][-1] != "resident"]
+    failed = read(history[-1] / "result.json")
+    if (source["rehearsal"] != previous[-1] or source["prior_matrix"] != profile.MEGA_COMPLETE
+            or source["completed_cases"] != CARRIED or source["elapsed_s"] + RESUME_SECONDS > FULL_SECONDS
+            or list(map(tuple, source["order"])) != schedule()
+            or any(r["number"] != i or r["retry"] or r["spec"] != source["order"][i-1]
+                   or r["status"] != "scored" or r["release"] != "verified" for i, r in enumerate(rows, 1))
+            or queue != source["retry_queue"] or len(queue) != QUEUED
+            or failed["status"] != "failed" or failed["release"] != "unverified"
+            or failed["comparison_index"] != count or failed["comparison_id"] != source["id"]
+            or failed["reason"] != "TimeoutError: Release or memory recovery unverified"
+            or not smoke.headroom_recovered(failed["baseline"], failed["last"])
+            or failed["last"]["swap_used_bytes"] - failed["baseline"]["swap_used_bytes"] != 460 * 1024):
+        raise RuntimeError("Unexpected Mega 2 history or stop. No continuation authorized")
+    return previous, source, history[-1]
+
+
+def check_shutdown(path, boot):
+    """Verify the end of the reviewed boot, including the gap after telemetry stopped."""
+    old = read(path / "manifest.json")["boot"]
+    if old == boot:
+        raise RuntimeError("Expected a new boot following the reviewed shutdown")
+    events = [json.loads(line) for line in (path / "events.jsonl").read_text().splitlines()]
+    workers = [e for e in events if e["event"] in ("worker_started", "worker_exited")]
+    if (len(workers) != 2 or workers[0]["event"] != "worker_started" or workers[1]["event"] != "worker_exited"
+            or workers[0]["pid"] != workers[1]["pid"] or workers[1]["returncode"] != 0):
+        raise RuntimeError("Missing clean exit for the reviewed worker")
+    tail = subprocess.run(["journalctl", "--no-pager", "-q", "-b", old, "--since",
+                           f"@{int(events[-1]['epoch_s'])}", "-o", "json",
+                           "--output-fields=MESSAGE,_SYSTEMD_UNIT,_TRANSPORT,_COMM,PRIORITY"],
+                          capture_output=True, text=True, timeout=10)
+    poweroff = False
+    for line in tail.stdout.splitlines():
+        event = json.loads(line)
+        message = str(event.get("MESSAGE", ""))
+        if (event["_BOOT_ID"] != old or monitor.FAULT.search(message)
+                or int(event.get("PRIORITY", 7)) <= 2):
+            raise RuntimeError("Fault or boot mismatch in shutdown journal")
+        if event.get("_COMM") == "systemd" and message.startswith("Reached target poweroff.target "):
+            poweroff = True
+    if tail.returncode or tail.stderr.strip() or not poweroff:
+        raise RuntimeError("Could not verify the previous clean poweroff")
+
+
+def restart_review(path, boot):
+    check_shutdown(path, boot)
+    blockers, advisories = [], []
+    monitor.screen_journal(blockers, advisories)
+    if blockers:
+        raise RuntimeError(" / ".join(blockers))
+    print("Checking 60 seconds of idle resources on the new boot. No model loaded.", flush=True)
+    baseline = read(path / "result.json")["baseline"]
+    observation = evidence.observe_idle(boot, baseline, advisories)
+    if isinstance(observation, str):
+        raise RuntimeError(observation)
+    if observation["residual_swap_used_bytes"] > baseline["swap_used_bytes"]:
+        raise RuntimeError("Swap remains above the original baseline")
+    return dict(observation, boot=boot, previous_poweroff_verified=True, previous_worker=path.name)
 
 
 def measure(path, plan, result):
@@ -222,37 +310,55 @@ def summary(rows):
             for index, key in enumerate(("window_k", "fill_pct", "task", "effort"))}
 
 
-def run(preflight, *, short, retry):
+def run(preflight, *, short, retry, resume=False):
+    if resume and (short or not retry):
+        raise ValueError("Continuation requires the full plan with deferred rechecks")
     start = time.monotonic()
-    design = dict(preview(short, retry), offline=False)
+    design = dict(resume_preview() if resume else preview(short, retry), offline=False)
     deadline = start + design["max_seconds"] - CLEANUP_RESERVE
     specs = schedule(short)
-    with evidence.locked():
-        prior, refs, mtp_id, settings, rehearsal = prerequisites(short)
+    with evidence.locked(review=resume):
+        if resume:
+            (prior, refs, mtp_id, settings, rehearsal), source, failed_path = continuation()
+        else:
+            prior, refs, mtp_id, settings, rehearsal = prerequisites(short)
         boot = monitor.boot_id()
         name = "mega2-" + design["mode"] + "-" + uuid4().hex
         path = evidence.output_dir("smoke") / (name + ".json")
         batch = dict(id=name, status="incomplete", prior_matrix=profile.MEGA_COMPLETE, rehearsal=rehearsal,
                      design=design, order=specs, runs=[], completed_cases=0, retry_queue=[])
+        anchors = {}
+        if resume:
+            batch.update(source_batch=source["id"], source_elapsed_s=source["elapsed_s"],
+                         failed_attempt=failed_path.name, carried_cases=CARRIED, completed_cases=CARRIED,
+                         runs=source["runs"][:CARRIED], retry_queue=source["retry_queue"].copy())
+            for row in batch["runs"]:
+                size, fill, task, _, _ = row["spec"]
+                anchors.setdefault((task, round(size * 1024 * fill / 100)), row)
+            print(f"Verified {CARRIED} cases. Starting at 235 with {QUEUED} deferred rechecks.", flush=True)
         evidence.save(path, batch)
-        print(f"Mega 2 {design['mode']}  |  {len(specs)} cases  |  {design['max_chats']} chats maximum  |  "
+        print(f"Mega 2 {design['mode']}  |  {design['cases']} cases  |  {design['max_chats']} chats maximum  |  "
               f"{design['max_seconds']//60} min limit  |  {path}", flush=True)
         verified = None
-        anchors = {}
         last_rest = None
         try:
             delay = monitor.IGPU_INIT_WINDOW_S + monitor.IGPU_MIN_AGE_S - time.monotonic()
             if delay > 0:
                 print(f"Waiting {delay:.0f} s before the first boot journal screen.", flush=True)
                 time.sleep(delay)
-            # First attempt every planned condition before spending time on a recheck.
-            jobs = list(enumerate(specs, 1))
-            for sequence, (number, spec) in enumerate(jobs, 1):
+            if resume:
+                batch["restart_review"] = restart_review(failed_path, boot)
+                evidence.save(path, batch)
+            # Keep original job numbers, including across this separate invocation.
+            offset = batch["completed_cases"]
+            jobs = list(enumerate(specs[offset:], offset + 1))
+            jobs.extend((n, specs[n-1]) for n in batch["retry_queue"])
+            for sequence, (number, spec) in enumerate(jobs, offset + 1):
                 repeated = sequence > len(specs)
                 remaining = deadline - time.monotonic()
                 if remaining < (120 if repeated else 45):
                     if repeated:
-                        batch["retries_skipped_for_time"] = len(jobs) - sequence + 1
+                        batch["retries_skipped_for_time"] = offset + len(jobs) - sequence + 1
                         break
                     raise TimeoutError("Insufficient time left for another case")
                 if monitor.boot_id() != boot:
@@ -266,6 +372,12 @@ def run(preflight, *, short, retry):
                     plan["rest_started"] = last_rest
                 key = (plan["scenario"], plan["target_prompt_tokens"])
                 mega.match_input(plan, {key[1]: anchors[key]} if key in anchors else {})
+                if resume and sequence == CARRIED + 1:
+                    old = read(failed_path / "manifest.json")["plan"]
+                    session = {"comparison_id", "rest_started"}
+                    if ({k: v for k, v in plan.items() if k not in session}
+                            != {k: v for k, v in old.items() if k not in session}):
+                        raise RuntimeError("Case 235 differs from the original plan")
                 print(f"\n[{number}/{len(specs)}] {'retry ' if repeated else ''}{spec[0]}K {spec[1]}%  "
                       f"{spec[2]}  {spec[3]}  {spec[4]}  |  {(time.monotonic()-start)/60:.1f} min", flush=True)
 
@@ -302,8 +414,12 @@ def run(preflight, *, short, retry):
                 llama.verify_files(verified, plan)
             batch.update(status="completed", screening=summary(batch["runs"]), elapsed_s=time.monotonic()-start,
                          chat_count=sum(len(r["chats"]) for r in batch["runs"]))
+            if resume:
+                batch["new_chat_count"] = sum(len(r["chats"]) for r in batch["runs"][CARRIED:])
+                batch["combined_elapsed_s"] = batch["source_elapsed_s"] + batch["elapsed_s"]
             evidence.save(path, batch)
-        except (KeyboardInterrupt, RuntimeError, OSError, ValueError, KeyError) as error:
+        except (KeyboardInterrupt, RuntimeError, OSError, ValueError, KeyError,
+                subprocess.SubprocessError, http.client.HTTPException) as error:
             batch.update(status="stopped", elapsed_s=time.monotonic()-start, reason=str(error) or "Operator interrupt")
             evidence.save(path, batch)
             print(f"Stopped. No automatic resume. {batch['reason']}\nEvidence  {path}", file=sys.stderr)
@@ -311,7 +427,7 @@ def run(preflight, *, short, retry):
         for effort, group in batch["screening"]["effort"].items():
             print(f"{effort:<6} {group['exact']}/{group['n']} exact  |  {group['exhausted']} at budget  |  "
                   f"median {group['median_request_s']:.2f} s")
-        print(f"Completed {batch['completed_cases']} cases, {batch['chat_count']} chats in "
+        print(f"Completed {batch['completed_cases']} cases, {batch['chat_count']} chats total. Session took "
               f"{batch['elapsed_s']/60:.1f} min. Evidence  {path}")
         if batch.get("retries_skipped_for_time"):
             print(f"Time limit skipped {batch['retries_skipped_for_time']} optional recheck(s).")
