@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import stat
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stdout
@@ -247,10 +248,52 @@ class DesktopTests(unittest.TestCase):
             snap = desktop.sample(faults, warnings, {})
             self.assertEqual(faults + warnings, [])
             self.assertEqual(snap["dedicated"]["power_w"], 50)
+            base = "bus/pci/devices/0000:03:00.0/"
+            self.write(base + "mem_info_vram_used", str(21 * desktop.GIB))
+            faults, warnings = [], []
+            desktop.sample(faults, warnings, {})
+            self.assertEqual(faults, [])
+            self.assertEqual(warnings, ["Free VRAM warning"])
+            self.write(base + "mem_info_vram_used", str(22 * desktop.GIB))
+            faults, warnings = [], []
+            desktop.sample(faults, warnings, {})
+            self.assertIn("Free VRAM critical", faults)
+            self.write(base + "mem_info_vram_used", "0")
+            faults, warnings = [], []
             self.write("pressure/memory", "full avg10=5.00 avg60=2.00")
             self.write("meminfo", "MemAvailable: 6291456 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
             desktop.sample(faults, warnings, {})
+            self.assertEqual(faults, [])
             self.assertCountEqual(warnings, ["Available RAM warning", "Memory PSI warning"])
+
+    def test_suspended_card_opens_only_matching_render_node_read_only(self):
+        pci = "0000:03:00.0"
+        base = f"bus/pci/devices/{pci}/"
+        self.write(base + "power/runtime_status", "suspended")
+        self.write(base + "device", "0x744c")
+        self.write(base + "vendor", "0x1002")
+        self.write(base + "drm/renderD129/dev", "226:129")
+        device = Mock(st_mode=stat.S_IFCHR, st_rdev=os.makedev(226, 128))
+        with patch.object(Path, "resolve", return_value=Path("amdgpu")), \
+             patch.object(Path, "lstat", return_value=device), \
+             patch("os.open", return_value=80) as opened, patch("os.close") as closed:
+            with self.assertRaisesRegex(OSError, "Unexpected DRM"):
+                desktop.resume_for_sensors(pci)
+            opened.assert_not_called()
+            device.st_rdev = os.makedev(226, 129)
+            self.assertEqual(desktop.resume_for_sensors(pci), "renderD129")
+            opened.assert_called_once_with(Path("/dev/dri/renderD129"), os.O_RDONLY | os.O_NOFOLLOW)
+            closed.assert_called_once_with(80)
+
+    def test_failed_resume_or_missing_post_resume_telemetry_stops(self):
+        self.write("bus/pci/devices/0000:03:00.0/power/runtime_status", "suspended")
+        for error in (PermissionError("denied"), None):
+            with patch.object(desktop, "resume_for_sensors", side_effect=error, return_value="renderD128"):
+                faults = []
+                desktop.sample(faults, [], {})
+                self.assertIn("Dedicated GPU power unavailable", faults)
+                self.assertIn("0000:03:00.0 edge unavailable", faults)
+                self.assertIn("denied" if error else "did not resume", " ".join(faults))
 
     def test_cli_retains_blocked_reports_under_distinct_ids(self):
         self.listener = ""
@@ -259,9 +302,22 @@ class DesktopTests(unittest.TestCase):
         with chdir(self.root), patch.object(ollama, "inventory") as inventory:
             for _ in range(2):
                 with redirect_stdout(io.StringIO()) as out:
-                    self.assertEqual(main(["preflight"]), 1)
+                    self.assertEqual(main(["preflight", "--json"]), 1)
                 report = json.loads(out.getvalue())
-                saved = self.root / ".local" / (report["run_id"] + ".json")
+                saved = self.root / ".local" / "preflight" / (report["run_id"] + ".json")
                 self.assertEqual(json.loads(saved.read_text()), report)
-        self.assertEqual(len(list(self.root.glob(".local/preflight-*.json"))), 2)
+        self.assertEqual(len(list(self.root.glob(".local/preflight/preflight-*.json"))), 2)
+        self.assertFalse(list(self.root.glob(".local/preflight-*.json")))
         inventory.assert_not_called()
+
+    def test_default_preflight_is_concise_and_points_to_complete_report(self):
+        self.listener = ""
+        self.write("src/llmbench/__main__.py", "")
+        self.write("docs/protocol.md", "")
+        with chdir(self.root), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["preflight"]), 1)
+        path, = self.root.glob(".local/preflight/preflight-*.json")
+        self.assertIn("BLOCKED", out.getvalue())
+        self.assertIn(path.name, out.getvalue())
+        self.assertNotIn("inventory_blockers", out.getvalue())
+        self.assertTrue(json.loads(path.read_text())["inventory_blockers"])

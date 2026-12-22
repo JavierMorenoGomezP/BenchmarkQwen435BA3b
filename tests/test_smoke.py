@@ -126,6 +126,45 @@ class Guards(unittest.TestCase):
                         "ring gfx timeout", "unable to allocate ROCm0 buffer"):
             self.assertRegex(message, monitor.FAULT)
 
+    def test_only_isolated_historical_raphael_display_initialization_is_advisory(self):
+        row = {"_BOOT_ID": "abc", "__MONOTONIC_TIMESTAMP": 7757022, "__CURSOR": "c1",
+               "_TRANSPORT": "kernel", "PRIORITY": "4",
+               "MESSAGE": "amdgpu 0000:0e:00.0: [drm] REG_WAIT timeout 1us * 100000 tries "
+                          "- optc31_disable_crtc line:145"}
+        init = dict(row, __MONOTONIC_TIMESTAMP=7540978, __CURSOR="c0",
+                    MESSAGE="[drm] Initialized amdgpu 3.64.0 for 0000:0e:00.0 on minor 2")
+        with patch.object(monitor, "boot_id", return_value="abc"), \
+             patch.object(monitor.time, "monotonic", return_value=600), \
+             patch("subprocess.run") as run:
+            run.return_value.stderr = ""
+            run.return_value.stdout = "\n".join(map(json.dumps, [init, row]))
+            blockers, notes = [], []
+            self.assertEqual(monitor.screen_journal(blockers, notes), [])
+            self.assertEqual(blockers, [])
+            self.assertEqual(notes[0]["message"], row["MESSAGE"])
+            self.assertEqual(notes[0]["igpu_initialized_s"], 7.540978)
+            journal = monitor.Journal()
+            events = []
+            journal.poll(events)
+            self.assertFalse(events[0]["fatal"])
+            journal.poll(events)
+            self.assertTrue(events[-1]["fatal"])
+            for rows in ([row], [init, row, row], [init, row, dict(row, MESSAGE="GPU reset")],
+                         [init, dict(row, PRIORITY="3")], [init, dict(row, MESSAGE=row["MESSAGE"] + "!")],
+                         [init, dict(row, MESSAGE=row["MESSAGE"].replace("0e:", "03:"))],
+                         [init, dict(row, __MONOTONIC_TIMESTAMP=9400000)],
+                         [dict(init, __MONOTONIC_TIMESTAMP=25000000),
+                          dict(row, __MONOTONIC_TIMESTAMP=25200000)]):
+                with self.subTest(rows=rows):
+                    run.return_value.stdout = "\n".join(map(json.dumps, rows))
+                    self.assertTrue(monitor.screen_journal([]))
+            journal = monitor.Journal()
+            journal.start = 100
+            run.return_value.stdout = "\n".join(map(json.dumps, [init, row]))
+            events = []
+            journal.poll(events)
+            self.assertTrue(events[0]["fatal"])
+
     def test_competing_connection(self):
         with patch.object(Path, "read_text", return_value=(
                 "sl local_address rem_address st\n0: 0100007F:2CAA 00000000:0000 0A\n"
@@ -183,6 +222,7 @@ class Run(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.patch(evidence, "ROOT", self.root)
+        self.enterContext(redirect_stderr(io.StringIO()))
         self.patch(monitor, "boot_id", lambda: "testboot")
         self.patch(monitor, "Journal", Mock())
         self.patch(desktop, "command", lambda *args: "test")
@@ -212,6 +252,8 @@ class Run(unittest.TestCase):
         with redirect_stdout(self.output), patch("llmbench.__main__.preflight", side_effect=inventory):
             self.assertEqual(main(["smoke", "--run-once"]), code)
         path, = evidence.runs()
+        self.assertEqual(path.parent, evidence.ROOT / "smoke")
+        self.assertTrue((path.parent / "smoke.lock").is_file())
         self.assertTrue((path / "manifest.json").is_file())
         self.assertTrue((path / "inventory.json").is_file())
         return json.loads((path / "result.json").read_text())
@@ -230,6 +272,12 @@ class Run(unittest.TestCase):
         self.assertLess(events.index("request_started"), events.index("request_ended"))
         with redirect_stdout(self.output):
             self.assertEqual(main(["review"]), 0)
+        self.assertIn("PASSED", self.output.getvalue())
+        self.assertIn("verified", self.output.getvalue())
+        self.assertNotIn("diagnostics", self.output.getvalue())
+        with redirect_stdout(io.StringIO()) as full:
+            self.assertEqual(main(["review", "--json"]), 0)
+        self.assertEqual(json.loads(full.getvalue()), result)
         self.http.assert_called_once()
 
     def test_cli_with_spawned_sampler_and_synthetic_stream(self):
@@ -248,10 +296,19 @@ class Run(unittest.TestCase):
 
     def test_preflight_block(self):
         report = inventory()
-        report["inventory_blockers"].append("busy")
+        report["inventory_blockers"].append("busy\x1b[31m")
         with redirect_stdout(self.output):
             self.assertEqual(smoke.run(lambda: report), 1)
+        self.assertIn("Zero requests", self.output.getvalue())
+        self.assertNotIn("\x1b", self.output.getvalue())
+        self.assertIn("\x1b", json.loads((evidence.runs()[0] / "result.json").read_text())["reason"])
         self.http.assert_not_called()
+
+    def test_smoke_json_stdout_has_only_the_complete_result(self):
+        with redirect_stdout(self.output), patch("llmbench.__main__.preflight", side_effect=inventory):
+            self.assertEqual(main(["smoke", "--run-once", "--json"]), 0)
+        saved = json.loads((evidence.runs()[0] / "result.json").read_text())
+        self.assertEqual(json.loads(self.output.getvalue()), saved)
 
     def test_stop_sample_is_retained_and_included_in_peaks(self):
         critical = packet(time.monotonic())
@@ -279,11 +336,76 @@ class Run(unittest.TestCase):
             smoke.run(inventory)
         self.conn.request.assert_called_once()
 
-    def test_unverified_release(self):
+    def test_review_explains_residual_swap_without_changing_the_verdict(self):
+        with patch.object(smoke, "RELEASE_SECONDS", 0):
+            result = self.run_cli()
+        path = evidence.runs()[0] / "result.json"
+        result["last"]["swap_used_bytes"] = result["baseline"]["swap_used_bytes"] + 540 * 1024
+        result["max"]["swap_used_bytes"] = 1024**2
+        self.assertFalse(smoke.recovered(result["baseline"], result["last"]))
+        evidence.save(path, result)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["review"]), 1)
+        self.assertIn("+540 KiB at timeout", out.getvalue())
+        self.assertIn("zero net growth", out.getvalue())
+        self.assertEqual(json.loads(path.read_text()), result)
+        result["last"]["swap_used_bytes"] = result["baseline"]["swap_used_bytes"]
+        evidence.save(path, result)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["review"]), 1)
+        self.assertNotIn("zero net growth", out.getvalue())
+
+    def test_unverified_release_requires_stable_idle_and_records_residual_swap(self):
         with patch.object(smoke, "RELEASE_SECONDS", 0):
             result = self.run_cli()
         self.assertEqual(result["release"], "unverified")
         self.assertTrue(result["response"]["correct"])
+
+        path, = evidence.runs()
+        swapped = hardware()
+        swapped["memory"]["SwapTotal_bytes"] = 8 * desktop.GIB
+        swapped["memory"]["SwapFree_bytes"] = 8 * desktop.GIB - 283 * 1024**2
+        swapped_out = hardware()
+        swapped_out["memory"]["pswpout_pages"] = 1
+        with patch.object(monitor, "boot_id", return_value="testboot"), \
+             patch.object(monitor.ollama, "models", return_value=[]), \
+             patch.object(monitor, "check_clients"), \
+             patch.object(evidence, "RESOLUTION_SECONDS", 5), \
+             patch.object(desktop, "sample", side_effect=[swapped, swapped_out]):
+            unresolved = evidence.resolve_unverified()
+        self.assertIn("Swap-out observed", unresolved)
+        self.assertEqual(json.loads((path / "result.json").read_text())["release"], "unverified")
+
+        swap_in_pages = evidence.MAX_SWAP_IN_BYTES // os.sysconf("SC_PAGE_SIZE") + 1
+        excessive_swap_in = hardware()
+        excessive_swap_in["memory"]["pswpin_pages"] = swap_in_pages
+        with patch.object(monitor, "boot_id", return_value="testboot"), \
+             patch.object(monitor.ollama, "models", return_value=[]), \
+             patch.object(monitor, "check_clients"), \
+             patch.object(evidence, "RESOLUTION_SECONDS", 5), \
+             patch.object(desktop, "sample", side_effect=[swapped, excessive_swap_in]):
+            unresolved = evidence.resolve_unverified()
+        self.assertIn("exceeded the 1 MiB", unresolved)
+        self.assertEqual(json.loads((path / "result.json").read_text())["release"], "unverified")
+
+        bounded_swap_in = hardware()
+        bounded_swap_in["memory"]["SwapTotal_bytes"] = swapped["memory"]["SwapTotal_bytes"]
+        bounded_swap_in["memory"]["SwapFree_bytes"] = swapped["memory"]["SwapFree_bytes"]
+        bounded_swap_in["memory"]["pswpin_pages"] = 64
+        with patch.object(monitor, "boot_id", return_value="testboot"), \
+             patch.object(monitor.ollama, "models", return_value=[]), \
+             patch.object(monitor, "check_clients"), \
+             patch.object(evidence, "RESOLUTION_SECONDS", 1.1), \
+             patch.object(desktop, "sample", side_effect=[swapped, bounded_swap_in, bounded_swap_in]):
+            resolution = evidence.resolve_unverified()
+        self.assertIn("reviewed-idle", resolution)
+        resolved = json.loads((path / "result.json").read_text())
+        self.assertEqual(resolved["status"], "failed")
+        self.assertEqual(resolved["release"], "reviewed-idle")
+        self.assertEqual(resolved["resolution"]["residual_swap_used_bytes"], 283 * 1024**2)
+        self.assertEqual(resolved["resolution"]["swap_in_bytes"], 64 * os.sysconf("SC_PAGE_SIZE"))
+        with evidence.locked():
+            pass
 
     def test_timeout_and_monitor_loss_cancel_active_stream(self):
         for failure in (TimeoutError("timeout"), RuntimeError("watchdog lost"), KeyboardInterrupt()):
@@ -309,6 +431,18 @@ class Run(unittest.TestCase):
                 self.assertTrue(cancelled.is_set())
                 self.conn.request.assert_called_once()
                 self.conn.reset_mock()
+
+    def test_legacy_attempts_are_visible_during_migration(self):
+        self.run_cli(0)
+        current, = evidence.runs()
+        legacy = self.root / "smoke-20000101T000000.000000Z-00000000"
+        legacy.mkdir()
+        self.assertEqual(evidence.runs(), [legacy, current])
+        with self.assertRaisesRegex(RuntimeError, "Unresolved"), evidence.locked():
+            self.fail()
+        with redirect_stdout(self.output):
+            self.assertEqual(evidence.review(), 0)
+        self.assertIn(str(current), self.output.getvalue())
 
     def test_lock_and_crash_history(self):
         with evidence.locked():

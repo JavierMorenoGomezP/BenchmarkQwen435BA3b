@@ -1,8 +1,10 @@
 """Read-only desktop discovery and resource sampling."""
 
+import os
 import platform
 import re
 import shlex
+import stat
 import subprocess
 from operator import ge, le
 from pathlib import Path
@@ -10,6 +12,9 @@ from pathlib import Path
 SYS = Path("/sys")
 PROC = Path("/proc")
 GIB = 1024**3
+RAM_WARN_BYTES = 6 * GIB
+PSI_WARN_PCT = 5
+PSI_CRITICAL_PCT = 20
 SETTINGS = ("HOST", "CONTEXT_LENGTH", "KEEP_ALIVE", "NUM_PARALLEL", "MAX_LOADED_MODELS",
             "KV_CACHE_TYPE", "FLASH_ATTENTION", "LLM_LIBRARY", "VULKAN", "NO_CLOUD")
 
@@ -116,9 +121,40 @@ def gpu(pci, labels, *, inventory=True):
     return data
 
 
-def sample(blockers, warnings, caps, *, inventory=False):
+def resume_for_sensors(pci):
+    """A suspended AMDGPU returns EBUSY for hwmon. Open only its own DRM render node."""
+    root = SYS / "bus/pci/devices" / pci
+    if read(root / "power/runtime_status") != "suspended":
+        return None
+    nodes = list((root / "drm").glob("renderD[0-9]*"))
+    if (len(nodes) != 1 or read(root / "vendor") != "0x1002" or read(root / "device") != "0x744c"
+            or (root / "driver").resolve().name != "amdgpu"):
+        raise OSError("Cannot identify the suspended RX 7900 XTX render device")
+    node = nodes[0]
+    device = Path("/dev/dri") / node.name
+    info = device.lstat()
+    if (not stat.S_ISCHR(info.st_mode)
+            or read(node / "dev") != f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"):
+        raise OSError("Unexpected DRM render device")
+    # Opening wakes the card. Even a persistent descriptor does not prevent autosuspend.
+    os.close(os.open(device, os.O_RDONLY | os.O_NOFOLLOW))
+    return node.name
+
+
+def sample(blockers, warnings, caps, *, inventory=False, strict=True):
     mem = memory()
-    dedicated = gpu("0000:03:00.0", ("edge", "junction", "mem"), inventory=inventory)
+    pci = "0000:03:00.0"
+    resumed = None
+    if strict and not blockers:
+        try:
+            resumed = resume_for_sensors(pci)
+        except OSError as error:
+            blockers.append(f"Cannot wake suspended dedicated GPU for telemetry: {error}")
+    dedicated = gpu(pci, ("edge", "junction", "mem"), inventory=inventory)
+    if resumed:
+        dedicated["resumed_for_sensors"] = resumed
+        if dedicated["runtime_status"] != "active":
+            blockers.append("Dedicated GPU did not resume for telemetry")
     integrated = gpu("0000:0e:00.0", ("edge",), inventory=inventory)
     sensors = [path for hw in (SYS / "class/hwmon").glob("hwmon*")
                if read(hw / "name") in ("k10temp", "zenpower") for path in hw.glob("temp*_input")]
@@ -130,16 +166,16 @@ def sample(blockers, warnings, caps, *, inventory=False):
             caps["cpu"] = min(caps.get("cpu", 85), limit)
     if cpu_peak is not None and cpu_peak >= caps.get("cpu", 85):
         blockers.append("CPU critical")
-    if None in cpu_temps or (not inventory and not any(
+    if None in cpu_temps or (strict and not any(
             read(path.with_name(path.name.replace("_input", "_label"))) == "Tctl" for path in sensors)):
         blockers.append("CPU monitoring incomplete")
-    if not inventory and dedicated.get("power_w") is None:
+    if strict and dedicated.get("power_w") is None:
         blockers.append("Dedicated GPU power unavailable")
-    if not inventory and dedicated["power_cap_w"] != 272:
+    if strict and dedicated["power_cap_w"] != 272:
         blockers.append("GPU power cap differs from Phase 0")
-    if not inventory and (dedicated.get("fan_mode") != 2 or dedicated.get("clock_mode") != "auto"):
+    if strict and (dedicated.get("fan_mode") != 2 or dedicated.get("clock_mode") != "auto"):
         blockers.append("Automatic cooling and clocks unverified")
-    if not inventory and not {"pswpin_pages", "pswpout_pages"} <= mem.keys():
+    if strict and not {"pswpin_pages", "pswpout_pages"} <= mem.keys():
         blockers.append("Swap activity unavailable")
     if cpu_peak is None:
         blockers.append("CPU temperature unavailable")
@@ -149,9 +185,9 @@ def sample(blockers, warnings, caps, *, inventory=False):
         blockers.append("Swap monitoring unavailable")
 
     for key, value, breached, warn, stop in (
-        ("Available RAM", mem["MemAvailable_bytes"], le, 6 * GIB, 4 * GIB),
+        ("Available RAM", mem["MemAvailable_bytes"], le, RAM_WARN_BYTES, 4 * GIB),
         ("Free VRAM", dedicated["vram_free_bytes"], le, 3 * GIB, 2 * GIB),
-        ("Memory PSI", mem["psi_full_avg10_pct"], ge, 5, 20),
+        ("Memory PSI", mem["psi_full_avg10_pct"], ge, PSI_WARN_PCT, PSI_CRITICAL_PCT),
     ):
         if value is None:
             blockers.append(f"{key} unavailable")
@@ -176,7 +212,7 @@ def sample(blockers, warnings, caps, *, inventory=False):
             device.setdefault("stop_c", {})[label] = stop
             if value is None:
                 idle = device["runtime_status"] == "suspended" and not device["busy_pct"]
-                if not inventory and device is dedicated:
+                if strict and device is dedicated:
                     idle = False
                 (warnings if idle else blockers).append(f"{pci} {label} unavailable")
             elif value >= stop:
@@ -188,8 +224,8 @@ def sample(blockers, warnings, caps, *, inventory=False):
             "memory": mem, "dedicated": dedicated, "integrated": integrated}
 
 
-def snapshot(blockers, warnings):
-    data = sample(blockers, warnings, {}, inventory=True)
+def snapshot(blockers, warnings, *, strict=False):
+    data = sample(blockers, warnings, {}, inventory=True, strict=strict)
     journals = {name: bool(command("journalctl", "--no-pager", "-q", "-b", "-n", "1",
                                    "-o", "json", "--output-fields=PRIORITY", *args))
                 for name, args in {"kernel": ["-k"], "ollama": ["-u", "ollama.service"]}.items()}
@@ -199,3 +235,26 @@ def snapshot(blockers, warnings):
     return {**data, "kernel": platform.release(), "cpu": cpu[1] if cpu else None,
             "bios": read(SYS / "class/dmi/id/bios_version"),
             "journal_entry_visible": journals}
+
+
+def storage_reads(pid):
+    """Linux task I/O accounting, distinct from logical file bytes read from cache."""
+    match = re.search(r"^read_bytes:\s*(\d+)$", read(PROC / str(pid) / "io") or "", re.M)
+    return int(match[1]) if match else None
+
+
+def worker_readings(pid):
+    """Extra observations for the owned worker. Never replace watchdog measurements."""
+    status = read(PROC / str(pid) / "status") or ""
+    fields = re.findall(r"^(VmRSS|RssAnon|RssFile|VmSwap):\s+(\d+) kB$", status, re.M)
+    values = {k: int(v) * 1024 for k, v in fields}
+    # /proc/<pid>/stat fields 14 and 15 cover all threads. The name can contain spaces and ')'.
+    fields = (read(PROC / str(pid) / "stat") or "").rpartition(") ")[2].split()
+    cpu_s = None
+    if len(fields) >= 13 and fields[11].isdigit() and fields[12].isdigit():
+        cpu_s = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    gpu = SYS / "bus/pci/devices/0000:03:00.0"
+    return {"cpu_s": cpu_s, "rss_bytes": values.get("VmRSS"), "anonymous_bytes": values.get("RssAnon"),
+            "file_backed_bytes": values.get("RssFile"), "swap_bytes": values.get("VmSwap"),
+            "storage_read_bytes": storage_reads(pid), "gpu_busy_pct": number(gpu / "gpu_busy_percent"),
+            "vram_used_bytes": number(gpu / "mem_info_vram_used")}
