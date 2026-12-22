@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-22 · Phase 4.** [Mega 2](#mega-2-results) completed 268/268 cases. Low effort is the leading candidate for short, verifiable reasoning with the standalone worker. No effort passed the bulk export task. The next decision is a controlled comparison of useful context through 128K. No final default or Ollama profile yet.
+**2026-12-22 · Phase 4.** [Mega 2](#mega-2-results) completed 268/268 cases. Low effort is the leading candidate for short, verifiable reasoning with the standalone worker. No effort passed the bulk export task. [Mega 3](#mega-3-ready-for-the-owner) is implemented and tested offline. No Mega 3 inference or final default yet.
 
 ## Progress and next decision
 
@@ -19,7 +19,7 @@
 | 4 · Mega 1 | All four efforts passed 12/12 conditions each. The longest output was 268 tokens. |
 | 4 · Mega 2 rehearsal | All 11 workers exited cleanly. The warm requests reused 6,545 tokens each. Three isolated chats exhausted their output budgets. |
 | 4 · Mega 2 | Verified all 268 cases and 91 deferred repeats. No repeat fixed an error. |
-| Next · Phase 4 | Review the proposed 64K, 96K and 128K comparison before implementation. |
+| Next · Phase 4 | Run Mega 3 parts 1–3. Review parts 1 and 2 before testing 192K. |
 
 ## Local evidence
 
@@ -312,9 +312,15 @@ At 20/40/60/75/85% fill, low solved 7/7/9/6/8 of ten ledger and trace requests r
 
 **Hardware.** All 359 scored workers exited zero and verified release. Across 38,677 watchdog samples there were no warnings, fatal faults, swap usage or full memory PSI avg10 activity. Minimum available RAM was 26.42 GiB. Peaks were CPU 71.9 °C, iGPU 53 °C, dGPU edge 59 °C, junction 83 °C and memory 74 °C. Peak sampled GPU power was 331 W with a configured 272 W cap. In first chats with visible answers 831/7,355 samples before text and 0/1,501 later samples exceeded the cap. This does not measure sustained power. Nonfatal SVM workqueue and desktop cursor messages were logged. Mega 2 stops at the 3 GiB warning. The separate 2 GiB critical floor was never approached in this series.
 
-### Proposed Mega 3 decision
+### Mega 3 ready for the owner
 
-Is longer context useful on matched developer tasks? Compare 64K, 96K and 128K with low effort, 35 GPU layers, Q8_0 KV and MTP off for headroom. Use a fixed 32K prompt and a 75%-filled version per window with the same relevant facts, 4,096 output tokens and no identical rechecks. Three tasks and two fresh seeds give 36 requests. Include a cross-file dependency lookup, a cache trace and an incident extraction patterned on the earlier 128K error. Hold relevant records fixed while adding distractors. Require complete outputs, exact scoring, verified recovery and unchanged resource stops. Review each window before increasing it. Defer 192K and 256K pending measured buffer growth and quality at 128K. This is a proposal only. The original unverified stop must remain separate from any new campaign authorization.
+The [six-part protocol](protocol.md#mega-3) includes the original 36 matched 64K–128K comparisons plus three more seeds per task. It also tests six placement/cache configurations, output budgets to 32K, conditional 192K and 256K limits and partitioned incident exports. No short mode or automatic retries. The same thermal schedule applies between cases and across chained parts.
+
+Run `PYTHONPATH=src python3 -B -m llmbench mega3 --part1 --part2 --part3 --run` once for the first 318 requests, or choose a shorter session using the [terminal instructions](../README.md#phase-4--mega-3). Inspect the results from parts 1 and 2 before a separate invocation of parts 4 and 5. Part 6 can run independently. Do not select an already completed part.
+
+The four-hour estimates assume roughly 10–12 s overhead per worker and 40–90 s cooling once warm. Long input processing, especially beyond 128K, and actual reasoning length remain uncertain. The six-hour limit per part is a stop, with no attempt to fill spare time.
+
+All 185 offline tests passed. Checked all 525 planned requests with synthetic token counts and regenerated keys, including the three pinned Mega 2 prompts. Verified the saved history back through the reviewed case 235 recovery. The earlier unverified release remains intact. Local server help lists Q4_0 support for target and draft K/V. Compatibility, memory margins and timing under these new loads require measurement. No real inference was run during implementation.
 
 ### What the installed model uses
 

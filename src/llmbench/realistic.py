@@ -140,7 +140,7 @@ def source_digest(code):
     return hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest()
 
 
-def short_history(history):
+def short_history(history, *, full_source=None):
     """Require identical software or the exact reviewed rehearsal and source transition."""
     if not history:
         raise RuntimeError("Run the short rehearsal first")
@@ -156,7 +156,7 @@ def short_history(history):
             or any(r["retry"] or r["number"] != i for i, r in enumerate(rows[:len(specs)], 1))
             or [tuple(r["spec"]) for r in rows[:len(specs)]] != specs):
         raise RuntimeError("Incomplete or changed rehearsal. Review the saved results")
-    code = current_sources()
+    code = current_sources() if full_source is None else full_source
     original = read(history[-1] / "manifest.json")["source_sha256"]
     if original != code and read(REVIEW) != dict(
             batch_sha256=hashlib.sha256(raw).hexdigest(),
@@ -174,12 +174,12 @@ def short_history(history):
     return history[:-len(rows)], name
 
 
-def prerequisites(short, history=None):
+def prerequisites(short, history=None, *, full_source=None):
     if history is None:
         history = evidence.runs()
     rehearsal = None
     if not short:
-        history, rehearsal = short_history(history)
+        history, rehearsal = short_history(history, full_source=full_source)
     previous = history[-26:]
     (prior, refs, mtp), source, _, settings = mega.continuation(mega.plans(), history[:-26])
     matrix = evidence.reviewed_batch(previous, profile.MEGA_COMPLETE, profile.MEGA_COMPLETE_SHA256,

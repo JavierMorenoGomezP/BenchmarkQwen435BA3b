@@ -233,7 +233,9 @@ def request(plan, record, result, watcher, server=None):
     case = plan.get("case", "cold")
     record.event("request_started", case=case, monotonic=time.monotonic())
     print(f"Sending {case} request. Ctrl+C cancels the client.", file=sys.stderr, flush=True)
-    deadline = time.monotonic() + min(REQUEST_SECONDS, plan["timeout_seconds"])
+    # Longer monitored requests are scoped to the reviewed Mega 3 plans.
+    cap = 900 if plan.get("mega3_part") in (3, 4, 5, 6) else REQUEST_SECONDS
+    deadline = time.monotonic() + min(cap, plan["timeout_seconds"])
     try:
         worker_sample(server, record, result, "chat")
         client.thread.start()
@@ -369,7 +371,7 @@ def standalone(plan, record, result, watcher):
             if plan.get("backend_test") or plan.get("mtp_test"):
                 occupied = result["baseline"]["free_vram_bytes"] - result["last"]["free_vram_bytes"]
                 if occupied < 14 * desktop.GIB:
-                    raise RuntimeError("Cannot confirm dedicated VRAM residency for the 37-layer worker")
+                    raise RuntimeError("Cannot confirm at least 14 GiB of dedicated VRAM residency")
             if time.monotonic() >= deadline:
                 raise TimeoutError("llama.cpp loading deadline exceeded")
             break

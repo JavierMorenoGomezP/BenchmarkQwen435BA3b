@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from . import (backend, compare, confirmation, console, desktop, evidence, llama, mega, monitor,
+from . import (backend, compare, confirmation, console, desktop, evidence, llama, mega, mega3, monitor,
                mtp, ollama, placement, quality, realistic, smoke)
 from .profile import (ALLOCATION_CONTEXTS, CONTEXT, PLACEMENT_CANDIDATES, WORKER_CONTEXTS, WORKLOAD_CONTEXTS, llama_preview,
                       repeat_preview, smoke_preview, workload_preview)
@@ -85,7 +85,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Local Qwen 4 benchmark", allow_abbrev=False)
     parser.add_argument("action", choices=("dry-run", "preflight", "smoke", "repeat", "workload",
                                           "compare", "placement", "confirm", "backend", "mtp", "mtp-tasks",
-                                          "mtp-prose", "thinking", "mega", "mega2", "review"))
+                                          "mtp-prose", "thinking", "mega", "mega2", "mega3", "review"))
     parser.add_argument("--engine", choices=("ollama", "llama.cpp"))
     parser.add_argument("--weights", choices=("installed", "ud-iq4-xs"),
                         help="Standalone weights (default: installed Ollama Q4_K_M)")
@@ -102,7 +102,12 @@ def main(argv=None):
     parser.add_argument("--short", action="store_true", help="Select the 20-minute Mega 2 rehearsal")
     parser.add_argument("--resume-235", action="store_true",
                         help="Continue the reviewed Mega 2 stop at case 235, including deferred rechecks")
-    parser.add_argument("--run", action="store_true", help="Authorize the selected Mega 2 plan")
+    parser.add_argument("--run", action="store_true", help="Authorize the selected Mega 2 or Mega 3 plan")
+    parser.add_argument("--part", type=int, choices=mega3.TITLES, dest="parts", action="append",
+                        help="Select a Mega 3 part, in increasing order. --part1 through --part6 also work")
+    for number in mega3.TITLES:
+        parser.add_argument(f"--part{number}", dest="parts", action="append_const", const=number,
+                            help=argparse.SUPPRESS)
     parser.add_argument("--retry-wrong", action="store_true", help="Recheck scored mistakes once after first-pass coverage")
     parser.add_argument("--run-three", action="store_true",
                         help="Authorize the three-request repeatability test (repeat only)")
@@ -110,7 +115,21 @@ def main(argv=None):
                         help="Resolve an unverified release after journal and recovery review")
     parser.add_argument("--json", action="store_true", help="Print full JSON instead of a summary")
     args = parser.parse_args(argv)
-    if args.action == "mega2":
+    if args.parts and args.action != "mega3":
+        parser.error("Part selection applies only to mega3")
+    if args.action == "mega3":
+        if any(value is not None and value is not False for key, value in vars(args).items()
+               if key not in ("action", "run", "parts")):
+            parser.error("mega3 accepts only selected parts and --run")
+        try:
+            design = mega3.preview(args.parts)
+        except ValueError as error:
+            parser.error(str(error))
+        if not args.run:
+            print(json.dumps(design, indent=2))
+            return 0
+        args.engine = "llama.cpp"
+    elif args.action == "mega2":
         if any(value is not None and value is not False for key, value in vars(args).items()
                if key not in ("action", "run", "short", "retry_wrong", "resume_235")):
             parser.error("mega2 accepts only --short, --resume-235, --run and --retry-wrong")
@@ -224,11 +243,13 @@ def main(argv=None):
         return preflight(args.engine, weights, context=args.context) if args.engine == "llama.cpp" else preflight()
 
     if args.action in ("smoke", "repeat", "workload", "compare", "placement", "confirm",
-                       "backend", "mtp", "mtp-tasks", "mtp-prose", "thinking", "mega", "mega2"):
+                       "backend", "mtp", "mtp-tasks", "mtp-prose", "thinking", "mega", "mega2", "mega3"):
         previous = {sig: signal.signal(sig, interrupt)
                     for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP)}
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
+            if args.action == "mega3":
+                return mega3.run(preflight, args.parts)
             if args.action == "mega2":
                 return realistic.run(preflight, short=args.short, retry=args.retry_wrong, resume=args.resume_235)
             if args.action == "mega":
@@ -252,7 +273,7 @@ def main(argv=None):
             print("Stopped between requests. No automatic resume.", file=sys.stderr)
             return 130
         except (OSError, RuntimeError, ValueError, KeyError) as error:
-            if args.action in ("mega", "mega2"):
+            if args.action in ("mega", "mega2", "mega3"):
                 parser.exit(1, f"Batch blocked. {error}\nKeep the saved evidence for review.\n")
             parser.error(str(error))
         finally:

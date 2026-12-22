@@ -48,7 +48,7 @@ INPUT_LIMIT = 4096
 
 
 def worker(context, effort, budget, *, kv="q8_0", layers=37, depth=2):
-    if kv not in ("q8_0", "f16") or layers not in (35, 37) or depth not in (0, 2):
+    if kv not in ("q8_0", "f16", "q4_0") or layers not in (33, 35, 37) or depth not in (0, 2):
         raise ValueError("Unsupported worker settings")
     if effort not in profile.EFFORTS:
         raise ValueError("Unsupported GGUF reasoning effort")

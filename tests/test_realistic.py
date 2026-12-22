@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from llmbench import console, desktop, evidence, llama, mega, monitor, profile, quality, realistic, smoke, workload
+from llmbench import console, desktop, evidence, llama, mega, mega3, monitor, profile, quality, realistic, smoke, workload
 from llmbench.__main__ import main
 from test_llama import LOG, stream
 from test_mega import reading, tokens
@@ -201,7 +201,7 @@ class Realistic(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 smoke.check_answer({**response,**change},2048,"high",score_budget=True)
 
-    def simulate(self, fault=None):
+    def simulate(self, fault=None, parts=None):
         plans = []
         calls = []
         active = {}
@@ -280,9 +280,42 @@ class Realistic(unittest.TestCase):
                 patch.object(desktop,"storage_reads",return_value=0),patch.object(monitor,"Journal"), \
                 patch.object(desktop,"worker_readings",return_value=dict(storage_read_bytes=0)), \
                 patch("llmbench.__main__.preflight",side_effect=preflight),patch.object(monitor,"IGPU_MIN_AGE_S",-20):
-            self.assertEqual(main(["mega2","--run","--short","--retry-wrong"]),int(bool(fault)),self.output.getvalue()[-600:])
-        batch=json.loads(next(self.root.glob("smoke/mega2-short-*.json")).read_text())
+            command = (["mega3", "--run", *parts] if parts else ["mega2","--run","--short","--retry-wrong"])
+            self.assertEqual(main(command),int(bool(fault)),self.output.getvalue()[-600:])
+        pattern = "mega3-p1-*.json" if parts else "mega2-short-*.json"
+        batch=json.loads(next(self.root.glob("smoke/"+pattern)).read_text())
         return batch,plans,calls
+
+    def mock_parts(self):
+        controls = (("prior", {}, "mtp", {}, "short"), {"id": "previous"})
+        self.enterContext(patch.object(mega3, "reviewed_mega2", return_value=controls))
+        def cases(part):
+            yield mega3.Case(part, 64, 32768, "imports", 11)
+            yield mega3.Case(part, 96, 32768, "imports", 11, 33, "q4_0")
+        self.enterContext(patch.object(mega3, "cases", side_effect=cases))
+
+    def test_multiple_parts_replay_and_refuse_changed_evidence(self):
+        self.mock_parts()
+        batch, plans, calls = self.simulate(parts=["--part1", "--part", "2"])
+        self.assertEqual(calls, [1, 2, 1, 2])
+        self.assertEqual(batch["screening"]["total"]["exact"], 1)
+        self.assertEqual(batch["runs"][0]["prompt_sha256"],batch["runs"][1]["prompt_sha256"])
+        self.assertEqual(plans[2]["rest_started"],realistic.read(evidence.runs()[1]/"result.json")["cooldown"]["started"])
+        known = mega3.prior_parts()[2]
+        self.assertEqual(list(known), [1, 2])
+        with self.assertRaises(RuntimeError):
+            mega3.require_parts([2], known)
+        (evidence.runs()[1]/"server.log").write_text("different")
+        with self.assertRaisesRegex(RuntimeError, "Changed Mega 3"):
+            mega3.prior_parts()
+
+    def test_mega3_fault_stops_queue_and_blocks_repeat(self):
+        self.mock_parts()
+        batch, plans, calls = self.simulate("cache", parts=["--part1", "--part2"])
+        self.assertEqual((batch["status"], calls), ("stopped", [1]))
+        self.assertFalse(list(self.root.glob("smoke/mega3-p2-*")))
+        with self.assertRaisesRegex(RuntimeError, "Interrupted"):
+            mega3.prior_parts()
 
     def test_short_workers_reuse_and_one_deferred_retry(self):
         batch,plans,calls=self.simulate()

@@ -7,13 +7,81 @@ from . import workload
 TARGETS = {"ledger": 16, "trace": 22, "export": 96}
 
 
+def dependencies(seed, count, positions):
+    """Five files in a synthetic Python package, with unrelated modules between them."""
+    rng = random.Random(seed)
+    entry, worker, config, policy, helper = rng.sample(range(10000, 20000), 5)
+    batch, retries, base, extra = (rng.randint(2, 25) for _ in range(4))
+    sources = {
+        entry: f"from m{worker} import dispatch\nresult = dispatch({batch})",
+        worker: (f"from m{config} import RETRIES\nfrom m{helper} import cost\n"
+                 "def dispatch(n): return cost(n) * (1 + RETRIES)"),
+        config: f"RETRIES = {retries}",
+        policy: f"RATE = {base}\nFEE = {extra}",
+        helper: f"from m{policy} import RATE, FEE\ndef cost(n): return RATE * n + FEE",
+    }
+    files = list(sources.items())
+    rng.shuffle(files)
+    at = dict(zip(positions, files, strict=True))
+    lines = []
+    for i in range(count):
+        if i in at:
+            module, code = at[i]
+        else:
+            module = 20000 + i
+            code = (f"RATE = {rng.randrange(30)}\nFEE = {rng.randrange(30)}\n"
+                    f"RETRIES = {rng.randrange(30)}\ndef cost(n): return RATE * n + FEE")
+        lines.append(f"# m{module}.py\n{code}")
+    expected = dict(worker=worker, policy=policy, retries=retries, rate=base, fee=extra,
+                    result=(base * batch + extra) * (1 + retries),
+                    after=(base * batch + extra + 1) * (1 + retries))
+    question = (f"Follow imports from m{entry}.py. Give the numeric module IDs (omit m) for the "
+                "module defining dispatch and the module defining its RATE, as worker and policy. "
+                "Report retries, rate, fee, result and after (result if the imported FEE increases "
+                "by one before startup). Return only JSON with exactly these integer keys: "
+                + ", ".join(expected) + ".")
+    return "\n\n".join(lines + [question]), expected, positions
+
+
+def audit(plan, count, positions):
+    """Keep the same incident IDs and facts when adding noise or requesting a subset."""
+    rng = random.Random(plan["seed"])
+    ids = rng.sample(range(100000, 1000000), 10000)
+    extras = iter(ids[len(positions):])
+    ids = ids[:len(positions)]
+    selected = dict(zip(positions, enumerate(ids, 1), strict=True))
+    first, last = plan["audit_range"]
+    expected, records = {}, []
+    filler = random.Random(plan["seed"] + 1000000)
+    for i in range(count):
+        rank, ticket = selected[i] if i in selected else (0, next(extras))
+        source = rng if rank else filler
+        service, team = source.choice(workload.SERVICES), source.choice(workload.OWNERS)
+        action, cause = source.choice(workload.FIXES)
+        duration = source.randint(2, 360)
+        key = f"INC-{ticket}"
+        records.append(f"{key} | audit={rank:03} | {service} | {cause}. Team {team} restored service "
+                       f"after {duration} minutes. Action: {action}.")
+        if first <= rank <= last:
+            expected[key] = [service, team, duration, action]
+    question = (f"Extract incidents with audit numbers {first:03} through {last:03} inclusive. "
+                "Ignore all other rows including audit=000. Return only one JSON object with the "
+                "exact INC- IDs as keys and [service, team, minutes, action] as each value. "
+                "Use lowercase strings and integer minutes. No commentary or Markdown.")
+    return "\n".join(records + [question]), expected, positions
+
+
 def fixture(plan, count):
     task = plan["scenario"]
-    n = TARGETS[task]
-    if not n <= count <= 5000:
+    n = plan["target_records"] if plan.get("mega3_part") else TARGETS[task]
+    if not n <= count <= (10000 if plan.get("mega3_part") else 5000):
         raise ValueError("Invalid scenario size")
     rng = random.Random(plan["seed"])
     positions = [(2*i + 1) * count // (2*n) for i in range(n)]
+    if task == "imports":
+        return dependencies(plan["seed"], count, positions)
+    if task == "audit":
+        return audit(plan, count, positions)
     selected = set(positions)
     if task == "export":
         ids = rng.sample(range(100000, 1000000), count)

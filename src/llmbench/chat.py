@@ -176,6 +176,9 @@ def receive_llama(response, plan, stats, start):
                 stats["reasoning_seen"] = True
         content = delta.get("content") or ""
         limit = 32768 if plan.get("scenario") else 16384
+        if plan.get("mega3_part") in (3, 6):
+            # Keep the same bounded character allowance per token for 16K/32K output trials.
+            limit = max(limit, min(131072, 4 * plan["body"]["max_tokens"]))
         if not isinstance(content, str) or len(visible) + len(content) > limit:
             raise ValueError("Invalid visible output")
         if content.strip() and stats["first_visible_s"] is None:

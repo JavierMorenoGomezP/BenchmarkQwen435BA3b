@@ -258,6 +258,42 @@ The full run has 268 cases and 272 planned chats. Allow roughly 9–13 hours for
 
 Keep `.local/smoke/mega2-short-<id>.json` or `.local/smoke/mega2-full-<id>.json` and the linked `smoke-*` directories. The command displays the exact path. Summaries are updated after every case, and the worker events are flushed independently. After a reboot, preserve the newest worker even when it is missing from the summary. The `review` command below shows only the most recent worker.
 
+### Phase 4 · Mega 3
+
+The [six-part experiment](docs/protocol.md#mega-3) runs the selected parts sequentially on one GPU. Choose distinct parts in increasing order. Both `--part5` and `--part 5` work. Without `--run` the command only prints the plan offline.
+
+| Part | Question | Requests |
+| --- | --- | ---: |
+| 1 | Does low effort preserve the same facts in 64K, 96K and 128K windows? | 90 |
+| 2 | How do GPU layers, Q8/Q4 KV and MTP affect accuracy, headroom and speed at 96K and 128K? | 108 |
+| 3 | Can 4K–32K output budgets rescue difficult reasoning tasks at 64K? | 120 |
+| 4 | How useful is 192K from 8K input through 85% occupancy? | 60 |
+| 5 | How useful is 256K under the same controls? | 45 |
+| 6 | Does exporting 96 records in groups of 24 or 8 reduce errors? | 102 |
+
+From an Ubuntu terminal, close unnecessary apps and other inference clients, leave Ollama running idle and keep the machine awake. Allow roughly four hours per part. Output length, processing speed and cooling determine actual duration. Each part has a six-hour stop and never pads elapsed time.
+
+For about twelve hours, select the first three parts.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench mega3 --part1 --part2 --part3 --run
+```
+
+For about four hours use only `--part1`. For about eight hours use `--part1 --part2`. Keep `--run` to authorize the chosen session.
+
+In later invocations omit completed parts. Part 2 requires part 1, which may be in the same command. Parts 3 and 6 can run independently. **Review parts 1 and 2 before 192K.** Compare accuracy, verified KV types, offload, timing and minimum VRAM. A separate command is required. After review, if the evidence supports continuing, the following selection chains the last three parts.
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench mega3 --part4 --part 5 --part6 --run
+```
+
+Parts 4 and 5 also require measured headroom and accuracy at the previous size. A blocked check or operational failure ends the queue. Wrong answers and verified budget misses are recorded once. There is no short mode, automatic retry or resume. To interrupt press Ctrl+C once and wait for cleanup. Preserve the summaries and linked worker folders after any stop or reboot. Inspect them before further testing.
+
+```bash
+ls -lt .local/smoke/mega3-p*.json
+```
+
 ### Review
 
 ```bash

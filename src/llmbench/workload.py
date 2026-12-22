@@ -117,7 +117,7 @@ def request_data(plan, count):
 def prepare(plan, count_tokens):
     """Bounded local formatting/tokenization only. A failed operation is never retried."""
     target = plan["target_prompt_tokens"]
-    count = plan.get("fixed_records", target // 32)
+    count = plan.get("fixed_records", plan.get("initial_records", target // 32))
     rounds = []
     for _ in range(plan["max_sizing_rounds"]):
         data = request_data(plan, count)
