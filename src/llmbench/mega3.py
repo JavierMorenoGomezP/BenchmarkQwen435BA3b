@@ -13,7 +13,7 @@ import sys
 import time
 from uuid import uuid4
 
-from . import desktop, evidence, llama, mega, monitor, profile, quality, realistic, smoke, workload
+from . import console, desktop, evidence, llama, mega, monitor, profile, quality, realistic, smoke, workload
 
 K = 1024
 PART_SECONDS = 6 * 3600
@@ -236,17 +236,16 @@ def row_for(path, plan, result):
 
 
 def verify_sources(paths, summaries, sources):
-    """Allow only the reviewed 1–3 archive to cross the implementation change."""
+    """Pin each reviewed archive to its own sources and the current runner."""
     old = [(path, b) for path, b in zip(paths, summaries, strict=True) if b["source_sha256"] != sources]
     if not old:
         return
-    original = old[0][1]["source_sha256"]
-    if (len(old) != 3 or {b["part"] for _, b in old} != {1, 2, 3}
-            or any(b["source_sha256"] != original for _, b in old)
-            or realistic.read(REVIEW) != dict(
-                prior_source_sha256=realistic.source_digest(original),
-                next_source_sha256=realistic.source_digest(sources),
-                summaries={p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p, _ in old})):
+    archives = {}
+    for path, batch in old:
+        digest = realistic.source_digest(batch["source_sha256"])
+        archives.setdefault(digest, {})[path.stem] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if realistic.read(REVIEW) != dict(next_source_sha256=realistic.source_digest(sources),
+                                      summaries_by_source=archives):
         raise RuntimeError("Mega 3 evidence or software differs from the reviewed versions")
 
 
@@ -444,7 +443,10 @@ def run(preflight, parts):
                 return 130 if isinstance(error, KeyboardInterrupt) else 1
             known[part] = batch
             totals = batch["screening"]["total"]
+            exact = console.score_text(totals["exact"], totals["n"])
             print(f"Part {part} complete in {batch['elapsed_s']/60:.1f} min  |  "
-                  f"{totals['exact']}/{totals['n']} exact  |  {totals['exhausted']} at budget  |  "
-                  f"{totals['min_free_vram_gib']:.2f} GiB minimum free VRAM\nEvidence  {path}", flush=True)
+                  f"{exact} exact  |  {totals['exhausted']} at budget  |  "
+                  f"{totals['min_free_vram_gib']:.2f} GiB minimum free VRAM")
+            console.speeds([row["chats"][0] for row in batch["runs"]], summary=True)
+            print(f"Evidence  {path}", flush=True)
         return 0

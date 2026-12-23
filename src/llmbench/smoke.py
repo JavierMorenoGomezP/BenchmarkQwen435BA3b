@@ -442,23 +442,23 @@ def thermal_wait(record, result, watcher, *, server=None, started=None):
         final = index == len(COOL_CHECKS) - 1
         hottest = max(limits, key=sample.get)
         peak = sample[hottest]
-        sensor = f"{SENSOR_NAMES[hottest]} {peak:g}°C"
+        temperature = f"hottest {peak:g}°C"
         waited = packet["monotonic"] - entered
         memory_ok = server is not None or recovered(result["baseline"], sample)
         record.event("thermal_check", phase=phase, elapsed_s=elapsed, wait_s=waited,
                      sensor=hottest, peak_c=peak, memory_ok=memory_ok)
         if final and peak > 70:
-            raise RuntimeError(f"Excessive heat after two minutes ({sensor})")
+            raise RuntimeError(f"Excessive heat after two minutes ({SENSOR_NAMES[hottest]} {peak:g}°C)")
         if final and not memory_ok:
             raise RuntimeError("Memory recovery lost during rest")
         if memory_ok and (below or final):
             idle.update(verified=True, elapsed_s=elapsed, wait_s=waited, hottest_sensor=hottest,
                         peak_at_release_c=peak)
             total = f" ({elapsed:.0f} s total rest)" if phase == "preload" else ""
-            print(f"Ready   {waited:.0f} s {label}{total}  |  {sensor}", flush=True)
+            print(f"Ready   {waited:.0f} s {label}{total}  |  {temperature}", flush=True)
             return
         index += 1
-        print(f"Rest    {label}  |  {sensor}  |  next check at {COOL_CHECKS[index]} s total", flush=True)
+        print(f"Rest    {label}  |  {temperature}  |  next check at {COOL_CHECKS[index]} s total", flush=True)
     raise TimeoutError("Missing final temperature check")
 
 
@@ -711,7 +711,7 @@ def attempt(plan, preflight, prior, *, as_json=False):
             raise RuntimeError("Incomplete repeatability sequence")
         if plan.get("matrix") and plan["rest_s"]:
             record.event("scored_before_rest", release=result["release"], score=result["response"]["fields_correct"])
-            scores = ", ".join(f"{r['fields_correct']}/{r['fields_total']}"
+            scores = ", ".join(console.field_score(r, file=sys.stderr)
                                for r in result.get("responses") or [result["response"]])
             print(f"Scored  {scores} fields  |  release verified", file=sys.stderr, flush=True)
             if plan.get("scenario"):

@@ -272,19 +272,18 @@ The [six-part experiment](docs/protocol.md#mega-3) runs the selected parts seque
 | 5 | How useful is 256K, including the same 96K inputs? | 54 |
 | 6 | Does exporting 96 records in groups of 24, 12 or 8 reduce errors? | 150 |
 
-The owner completed parts 1–3. See the [results](docs/state.md#mega-3-results). Part 3Bis is now required before part 4. It changes the instructions on four examples and adds eleven controls. Allow about 45–55 minutes with a 90-minute stop. For a separate review before 192K, run only the following from an Ubuntu terminal. Close unnecessary applications and inference clients, leave Ollama idle and keep the machine awake.
+[Parts 1 through 4, including 3Bis](docs/state.md#mega-3-results), are complete. Part 4 passed the checks for testing 256K. Close unnecessary applications and inference clients, leave Ollama idle and keep the machine awake. Queue the two remaining parts in an Ubuntu terminal.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega3 --part3Bis --run
+PYTHONPATH=src python3 -B -m llmbench mega3 --part5 --part6 --run
 ```
 
-Alternatively, queue all remaining parts in one command. Allow roughly 13 hours, with at most 90 minutes for 3Bis and six hours each for parts 4–6. Larger inputs have unmeasured costs. Omit any part that has already completed. Part 6 can also run independently.
+Allow roughly eight hours for 204 requests, with a six-hour stop per part. The longest prompts have unmeasured costs. Use just `--part5` for the 54 capacity tests or just `--part6` for the 150 export requests. Omit completed parts.
 
-```bash
-cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega3 --part3Bis --part4 --part5 --part6 --run
-```
+Each answer shows prompt processing and generation in tokens per second when measured. Generation includes reasoning. Each part ends with the median of each rate. During cooling, `hottest` is the current maximum across CPU, GPU edge, junction, memory and integrated GPU. The detailed sensor names stay in the event log.
+
+Interactive terminals show correct answers in green and errors in red. Field scores use green for a full pass, yellow above 80% with partial credit, bright red for nonzero scores through 80%, and dark red for zero. A full field count with an invalid schema or budget stop remains red. Redirected output, JSON, `TERM=dumb` and `NO_COLOR` use plain text.
 
 Parts 4 and 5 also require measured headroom and accuracy at the previous size. A blocked check or operational failure ends the queue. Wrong answers and verified budget misses are recorded once. There is no short mode, automatic retry or resume. To interrupt press Ctrl+C once and wait for cleanup. Preserve the summaries and linked worker folders after any stop or reboot. Inspect them before further testing.
 

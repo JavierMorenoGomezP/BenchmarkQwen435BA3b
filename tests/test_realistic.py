@@ -173,8 +173,14 @@ class Realistic(unittest.TestCase):
         with patch.object(smoke, "time") as clock:
             clock.monotonic.return_value = 71
             smoke.thermal_wait(Mock(), result, watcher, started=0)
-        self.assertIn("20 s before load (91 s total rest)  |  GPU memory 58°C", self.output.getvalue())
+        self.assertIn("20 s before load (91 s total rest)  |  hottest 58°C", self.output.getvalue())
+        self.assertEqual(result["thermal_checks"][0]["hottest_sensor"], "gpu_mem_c")
         self.assertEqual(result["thermal_checks"][0]["wait_s"],20)
+
+    def test_rest_shows_hottest_of_all_sensors(self):
+        self.wait(11, 64.5)  # CPU is hotter than both GPUs
+        self.assertIn("hottest 64.5°C  |  next check at 30 s", self.output.getvalue())
+        self.assertIn("hottest 59.9°C", self.output.getvalue())
 
     def test_resident_summary_and_budget_reason(self):
         cold = dict(case="cold", correct=False, schema_valid=False, generation_tokens=681,
@@ -335,6 +341,7 @@ class Realistic(unittest.TestCase):
             self.assertEqual(list(known),[1,2,mega3.BIS,4,5])
             self.assertEqual(known[mega3.BIS]["max_seconds"],5400)
             self.assertEqual(known[4]["screening"]["total"]["exact"],3)
+            self.assertIn("Median  prompt", self.output.getvalue())
 
     def test_short_workers_reuse_and_one_deferred_retry(self):
         batch,plans,calls=self.simulate()

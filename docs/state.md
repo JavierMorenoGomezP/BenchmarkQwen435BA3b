@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-22 · Phase 4.** [Mega 3 parts 1–3](#mega-3-results) completed 318 requests with verified release. Low effort with a 4K generation budget is the starting candidate. At 64K, xhigh with 8K output warrants consideration for harder tasks. No final default yet. Run 3Bis before 192K.
+**2026-12-23 · Phase 4.** [Mega 3 through part 4](#mega-3-results) completed 393 requests with verified release. The 192K allocation passed the conditions for testing 256K. Low effort with a 4K generation budget is the starting candidate. Xhigh with 8K output remains promising at 64K. No final default yet.
 
 ## Progress and next decision
 
@@ -20,7 +20,8 @@
 | 4 · Mega 2 rehearsal | All 11 workers exited cleanly. The warm requests reused 6,545 tokens each. Three isolated chats exhausted their output budgets. |
 | 4 · Mega 2 | Verified all 268 cases and 91 deferred repeats. No repeat fixed an error. |
 | 4 · Mega 3 parts 1–3 | Verified 318/318 releases and 190 strict answers. Markdown fences alone accounted for 87 failures. |
-| Next · Phase 4 | Qualify clearer output instructions at 128K in part 3Bis, then conditionally test 192K and 256K. |
+| 4 · Mega 3 parts 3Bis and 4 | Verified 75/75 releases and 60 strict answers. The revised import prompt passed 26/26. The 192K run kept 5.79 GiB free. |
+| Next · Phase 4 | Run part 5 at 256K and part 6 on 96-record exports. |
 
 ## Local evidence
 
@@ -367,11 +368,35 @@ Each row below describes the same 12 prompts per output allowance using 37 layer
 
 Low used at most 1,384 tokens, high 9,504 and xhigh 7,634. All xhigh answers were byte-identical across 8K, 16K and 32K. Low/4K and xhigh/8K both solved all three pinned Mega 2 examples. Keep low/4K for the controlled capacity study. Xhigh/8K is promising for harder tasks at 64K, with only 12 examples and no matching large-input evidence.
 
+#### Part 3Bis · Revised instructions at 128K
+
+The owner ran 15 requests in 46 min 34 s, with 13 strict passes. The three matched import prompts and one previously missed audit now passed with the same data and revised instructions. Across all examples, imports passed 6/6 and audits 5/5. Traces passed 2/4, with one wrong calculation and one 4,096-token limit before visible text. The 33-layer configuration with Q4_0 K/V and MTP off retained 6.49 GiB minimum free VRAM. All requests used low effort. The same settings continued into part 4.
+
+#### Part 4 · 192K
+
+The 60 requests took 3 h 49 min 33 s. There were 47 strict passes, 10 wrong answers and three budget stops before visible text. No Markdown fences appeared in either new part. All four failed controls from part 2 passed with the revised instructions in 3Bis. This supports retaining the new wording, with limited evidence for generalization beyond these fixtures.
+
+| Input target | Imports | Cache traces | Audits | Strict total | Median prompt tok/s | Median generation tok/s | Median request |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8K | 4/4 | 3/4 | 4/4 | 11/12 | 1,410.5 | 31.5 | 24.5 s |
+| 48K | 4/4 | 0/4 | 3/4 | 7/12 | 1,341.6 | 25.2 | 63.6 s |
+| 96K | 4/4 | 2/4 | 4/4 | 10/12 | 1,131.2 | 19.0 | 125.0 s |
+| 144K | 4/4 | 2/4 | 3/4 | 9/12 | 972.8 | 15.2 | 204.2 s |
+| 163.2K | 4/4 | 3/4 | 3/4 | 10/12 | 919.9 | 14.0 | 230.7 s |
+
+The largest evaluated prompt was 167,187 tokens. At 85% occupancy, median prompt processing alone took 181.1 s. The nine matched 96K inputs produced identical visible output, including one empty answer at the limit, at both 128K and 192K. Both groups scored 7/9 with a median of 126.4 s. The larger allocation consumed about 0.70 GiB more VRAM. The same incorrect trace and budget stop persisted.
+
+The model followed imports in 20/20 cases but solved only 10/20 cache traces. Trace errors often involved the hit, miss and eviction counts. All three failed audits involved the same seed. The 20 audits recovered 225 of 240 requested records including a 12-record loss from one budget stop. Four examples per task at each size give too little evidence for a reliable cutoff. In particular the 48K dip does not establish that adding more input improves reasoning.
+
+**Resources.** All 75 workers exited with code zero and verified recovery. The 16,468 watchdog samples contained no warnings or faults. Minimum available RAM was 26.50 GiB and minimum free VRAM was 5.79 GiB. No sampled swap growth or full memory PSI avg10 pressure. Peak temperatures in °C were CPU 68.6, GPU edge 64, junction 85, memory 78 and integrated GPU 56. GPU memory was the hottest sensor selected at all 311 cooling checks. Six part 4 post-release waits reached 120 s. All ended at or below 60 °C. Eight nonfatal SVM messages were recorded.
+
+The configured cap stayed at 272 W. There were 1,987 higher power samples, peaking at 375 W in 3Bis and 366 W in part 4. The highest estimated rolling 60-second average was 264.3 W, using linear interpolation between adjacent watchdog samples within each worker. This measures driver telemetry and cannot establish instantaneous board draw.
+
 #### Next owner run
 
-Use the [terminal commands](../README.md#phase-4--mega-3). Part 3Bis has 15 requests, about 45–55 minutes with a 90-minute stop. It qualifies revised instructions and creates nine identical 96K inputs across three allocations. For 192K require at least one directly usable answer on each task in 3Bis and more than 4.5 GiB free across both 128K controls with 33/Q4/off. Apply the same strict quality and memory rule to part 4 before 256K. Passing permits an experiment, not a recommendation. Part 6 independently compares exporting 96 records in groups of 96, 24, 12 or 8. Its 12-record condition tests whether the strong part 1 result transfers to a denser log.
+Use the [terminal commands](../README.md#phase-4--mega-3). The 192K run passed the greater-than-4.5 GiB and per-task accuracy checks. Keep the 54 part 5 requests at 256K, including the same nine 96K inputs, to isolate allocation and occupancy effects. Retain the 150 part 6 requests because the strong small audits still leave open whether splitting a 96-record job improves end-to-end accuracy. Allow roughly eight hours, capped at six hours per part. No retries. Stop the queue on any operational fault, warning, deadline, uncertain release or interruption.
 
-The full remaining queue is 279 requests with no retries, about 12.8 hours estimated and 19.5 hours of combined limits. The timing beyond 128K is extrapolated. Hardware protections and temperature checks remain in force. All 189 offline tests passed, including simulated chaining and replay. Regenerated the 279 planned prompts with synthetic token counts and checked the saved history locally. No new inference during this review.
+Verified both historical source groups, regenerated the 75 new workloads and scores, and checked all 204 remaining plans with simulated token counts. All 194 offline tests passed. The console reports separate prompt and generation rates per request and medians per part. Hidden reasoning and visible text share a generation timer. No new inference during this review.
 
 ### What the installed model uses
 

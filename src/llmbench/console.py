@@ -1,7 +1,50 @@
 """Short terminal summaries. The private evidence files retain the full observations."""
 
+import os
+from statistics import median
+import sys
+
 from .desktop import GIB
 from .monitor import IGPU_DISPLAY
+
+
+def color(text, code, *, file=None):
+    stream = sys.stdout if file is None else file
+    if not stream.isatty() or "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb":
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def score_text(hits, total, *, passed=True, file=None):
+    text = f"{hits}/{total}"
+    if total <= 0:
+        return text
+    if hits == total:
+        code = 32 if passed else 91
+    elif hits == 0:
+        code = 31
+    elif hits * 5 > total * 4:
+        code = 33
+    else:
+        code = 91
+    return color(text, code, file=file)
+
+
+def field_score(response, *, file=None):
+    return score_text(response["fields_correct"], response["fields_total"],
+                      passed=response.get("correct", True) and response.get("done_reason") != "length",
+                      file=file)
+
+
+def speeds(responses, *, summary=False):
+    """Use server timings. Decode includes reasoning and visible output together."""
+    parts = []
+    for key, label in (("prompt_tok_s", "prompt"), ("generation_tok_s", "generation")):
+        rates = [r[key] for r in responses if r.get(key) is not None]
+        if rates:
+            parts.append(f"{label} {median(rates):,.2f} tok/s")
+    if parts:
+        print(("Median  " if summary else "Speed   ") + "  |  ".join(parts))
 
 
 def clean(value):
@@ -75,7 +118,7 @@ def workload_details(data):
         print(f"Checks  {preflight_s:.2f} s{disk}")
     response = data.get("response") or {}
     if "fields_correct" in response and not data.get("responses"):
-        print(f"Score   {response['fields_correct']}/{response['fields_total']} fields  |  "
+        print(f"Score   {field_score(response)} fields  |  "
               f"{response['generation_tokens']} generated tokens including reasoning")
         if response.get("first_visible_s") is not None:
             print(f"Text    {response['first_visible_s']:.2f} s to first visible answer")
@@ -83,15 +126,12 @@ def workload_details(data):
         if "literal_records" in response:
             print(f"Prose   {response['records_correct']}/{response['records_total']} marker checks passed"
                   f"  |  {response['literal_records']} with literal action labels")
+        records = score_text(response["records_correct"], response["records_total"],
+                             passed=response.get("correct", True))
         print(f"Tokens  {response['prompt_tokens']:,} input  |  {response['generation_tokens']:,} output"
-              f"  |  {response['records_correct']}/{response['records_total']} records correct")
-        timings = []
-        for field, label in (("first_visible_s", "s to first text"), ("prompt_tok_s", "input tok/s"),
-                             ("generation_tok_s", "output tok/s")):
-            if response.get(field) is not None:
-                timings.append(f"{response[field]:.2f} {label}")
-        if timings:
-            print("Speed   " + "  |  ".join(timings))
+              f"  |  {records} records correct")
+        if response.get("first_visible_s") is not None:
+            print(f"Text    {response['first_visible_s']:.2f} s to first visible answer")
     chat = data.get("worker_samples", {}).get("chat", {})
     peaks = chat.get("max", {})
     details = []
@@ -138,8 +178,9 @@ def result(data, path, *, reviewing=True):
                 score = "wrong JSON format, keys or types"
             elif response.get("schema_valid") and not response.get("correct"):
                 score = "wrong values"
+            score = color(score, 32 if score == "correct" else 31)
             if data.get("responses") and "fields_correct" in response:
-                score += (f"  |  {response['fields_correct']}/{response['fields_total']} fields"
+                score += (f"  |  {field_score(response)} fields"
                           f"  |  {response['generation_tokens']} generated")
                 if response.get("cached_tokens") is not None:
                     score += f"  |  {response['cached_tokens']:,} cached"
@@ -150,6 +191,7 @@ def result(data, path, *, reviewing=True):
             case = clean(response.get("case", "")).replace("_", " ")
             label = f"{case}  |  " if case else ""
             print(f"Answer  {label}{score}{timing}")
+            speeds([response])
     low = data.get("min", {})
     memory(low.get("available_ram_bytes"), low.get("free_vram_bytes"), "Minimum")
     if reason == "TimeoutError: Release or memory recovery unverified":
