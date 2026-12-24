@@ -11,7 +11,8 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from llmbench import console, desktop, evidence, llama, mega, mega3, monitor, profile, quality, realistic, smoke, workload
+from llmbench import (console, desktop, evidence, llama, mega, mega3, monitor, phase5, profile,
+                      quality, realistic, smoke, workload)
 from llmbench.__main__ import main
 from test_llama import LOG, stream
 from test_mega import reading, tokens
@@ -173,8 +174,14 @@ class Realistic(unittest.TestCase):
         with patch.object(smoke, "time") as clock:
             clock.monotonic.return_value = 71
             smoke.thermal_wait(Mock(), result, watcher, started=0)
-        self.assertIn("20 s before load (91 s total rest)  |  GPU memory 58°C", self.output.getvalue())
+        self.assertIn("20 s before load (91 s total rest)  |  hottest 58°C", self.output.getvalue())
+        self.assertEqual(result["thermal_checks"][0]["hottest_sensor"], "gpu_mem_c")
         self.assertEqual(result["thermal_checks"][0]["wait_s"],20)
+
+    def test_rest_shows_hottest_of_all_sensors(self):
+        self.wait(11, 64.5)  # CPU is hotter than both GPUs
+        self.assertIn("hottest 64.5°C  |  next check at 30 s", self.output.getvalue())
+        self.assertIn("hottest 59.9°C", self.output.getvalue())
 
     def test_resident_summary_and_budget_reason(self):
         cold = dict(case="cold", correct=False, schema_valid=False, generation_tokens=681,
@@ -201,7 +208,7 @@ class Realistic(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 smoke.check_answer({**response,**change},2048,"high",score_budget=True)
 
-    def simulate(self, fault=None, parts=None):
+    def simulate(self, fault=None, parts=None, action="mega3"):
         plans = []
         calls = []
         active = {}
@@ -234,20 +241,26 @@ class Realistic(unittest.TestCase):
             server.log.write_text(log)
             server.plan = plan
             server.placement.side_effect = lambda: place(server)
-            server.count_tokens.side_effect = tokens
+            server.count_tokens.side_effect = (lambda body: plan["target_prompt_tokens"] +
+                                               len(body["messages"])-1) if plan.get("phase5") else tokens
             def connect(timeout):
                 calls.append(plan["case_number"])
                 data = json.loads((record.path/"workload.json").read_text())
+                turn = server.connection.call_count - 1
+                if "turns" in data:
+                    data = data["turns"][turn]
                 answer = data["expected"]
-                if plan["case_number"] == 1:
+                if plan["case_number"] == 1 and not plan.get("phase5"):
                     answer["duplicates"] = 999
                 delta = {"content": json.dumps(answer)}
                 if plan["effort"]!="off":
                     delta["reasoning_content"]="PRIVATE"
-                cache = 8 if plan.get("resident") and calls.count(plan["case_number"])>1 else 0
+                cache = 8 if plan.get("resident") and turn else 0
                 if fault=="cache":
                     cache=7
                 drafting = dict(draft_n=50,draft_n_accepted=30) if plan["draft_max"] else None
+                if fault == "draft" and turn == 2:
+                    drafting = None
                 payload = stream(prompt=data["prompt_tokens"]-cache,generated=100,cache=cache,
                                  drafting=drafting,delta=delta)
                 raw = payload.read().replace(f'"prompt_tokens": {data["prompt_tokens"]-cache}'.encode(),
@@ -280,11 +293,57 @@ class Realistic(unittest.TestCase):
                 patch.object(desktop,"storage_reads",return_value=0),patch.object(monitor,"Journal"), \
                 patch.object(desktop,"worker_readings",return_value=dict(storage_read_bytes=0)), \
                 patch("llmbench.__main__.preflight",side_effect=preflight),patch.object(monitor,"IGPU_MIN_AGE_S",-20):
-            command = (["mega3", "--run", *parts] if parts else ["mega2","--run","--short","--retry-wrong"])
+            command = ([action, "--run", *parts] if parts else ["mega2","--run","--short","--retry-wrong"])
             self.assertEqual(main(command),int(bool(fault)),self.output.getvalue()[-600:])
         pattern = "mega3-p1-*.json" if parts else "mega2-short-*.json"
+        if action == "phase5":
+            pattern = f"phase5-p{parts[0][-1]}-*.json"
         batch=json.loads(next(self.root.glob("smoke/"+pattern)).read_text())
         return batch,plans,calls
+
+    def mock_resident(self):
+        controls = ("prior", {}, "mtp", {}, "short")
+        previous = dict(id="comparison", summary=dict(winner="low"))
+        self.enterContext(patch.object(phase5, "prerequisites", return_value=(controls,"source",previous)))
+        self.enterContext(patch.object(phase5, "trials", side_effect=lambda *args: iter(
+            [phase5.Trial(2, 1, "api", 550003, 8, "low")])))
+        original = phase5.plan_for
+        self.enterContext(patch.object(phase5,"plan_for",side_effect=lambda *args:
+                                       dict(original(*args), minimum_resident_s=0)))
+
+    def test_phase5_resident_dispatch_and_release(self):
+        self.mock_resident()
+        batch,plans,calls = self.simulate(parts=["--part2"], action="phase5")
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(calls, [1]*9)
+        self.assertEqual(batch["summary"]["exact"], 9)
+        self.assertEqual(batch["summary"]["perfect_sessions"], 1)
+        self.assertEqual(batch["runs"][0]["release"], "verified")
+        self.assertEqual(batch["runs"][0]["draft_n"],450)
+        self.assertEqual(batch["runs"][0]["chats"][6]["prompt_tokens"],8196)
+        self.assertNotIn("PRIVATE", json.dumps(batch))
+
+    def test_phase5_fault_stops_inside_session(self):
+        self.mock_resident()
+        batch,_,calls = self.simulate("draft",parts=["--part2"], action="phase5")
+        self.assertEqual(calls,[1,1,1])
+        self.assertEqual(batch["status"],"stopped")
+        self.assertIn("draft counts",batch["reason"])
+
+    def test_phase5_compares_matched_cold_prompts_and_revalidates_part1(self):
+        controls = ("prior", {}, "mtp", {}, "short")
+        known = {part:dict(id=f"source-{part}") for part in mega3.TITLES}
+        sequence = list(phase5.trials(1))
+        with patch.object(mega3, "prior_parts", return_value=(controls,None,known,{})), \
+                patch.object(phase5, "trials", side_effect=lambda *args: iter(sequence[:2]+sequence[24:25])):
+            batch,plans,calls = self.simulate(parts=["--part1"],action="phase5")
+            self.assertEqual(calls, [1,2,3])
+            self.assertEqual(plans[1]["expected_prompt_sha256"],batch["runs"][0]["prompt_sha256"])
+            self.assertEqual(batch["summary"]["exact"],3)
+            self.assertEqual(phase5.prerequisites([2])[-1],batch)
+            (evidence.runs()[1]/"server.log").write_text("different")
+            with self.assertRaisesRegex(RuntimeError,"Changed Phase 5 worker"):
+                phase5.prerequisites([2])
 
     def mock_parts(self):
         controls = (("prior", {}, "mtp", {}, "short"), {"id": "previous"})
@@ -335,6 +394,7 @@ class Realistic(unittest.TestCase):
             self.assertEqual(list(known),[1,2,mega3.BIS,4,5])
             self.assertEqual(known[mega3.BIS]["max_seconds"],5400)
             self.assertEqual(known[4]["screening"]["total"]["exact"],3)
+            self.assertIn("Median  prompt", self.output.getvalue())
 
     def test_short_workers_reuse_and_one_deferred_retry(self):
         batch,plans,calls=self.simulate()

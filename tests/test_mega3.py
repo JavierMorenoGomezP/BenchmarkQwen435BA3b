@@ -89,19 +89,25 @@ class Limits(unittest.TestCase):
         for text in ("here " + wrapped, wrapped + " prose", '{"count":1}'):
             self.assertIsNone(diagnose(text, expected, False))
 
-    def test_review_pins_both_sources_and_all_summaries(self):
-        old, new = {"cli":"before"}, {"cli":"after"}
-        summaries = [dict(part=i, source_sha256=old) for i in (1,2,3)]
+    def test_review_pins_each_source_and_all_summaries(self):
+        old, middle, new = {"cli":"before"}, {"cli":"middle"}, {"cli":"after"}
+        summaries = [dict(part=i, source_sha256=code)
+                     for i,code in [(1,old),(2,old),(3,old),(mega3.BIS,middle),(4,middle),(5,new)]]
         Path(".local").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=".local") as tmp:
-            paths = [Path(tmp)/f"p{i}.json" for i in (1,2,3)]
+            paths = [Path(tmp)/f"p{b['part']}.json" for b in summaries]
             for p,b in zip(paths,summaries):
                 p.write_text(json.dumps(b))
-            review = dict(prior_source_sha256=mega3.realistic.source_digest(old),
-                          next_source_sha256=mega3.realistic.source_digest(new),
-                          summaries={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
+            def hashes(group):
+                return {p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in group}
+            digest = mega3.realistic.source_digest
+            review = dict(next_source_sha256=digest(new),
+                          summaries_by_source={digest(old):hashes(paths[:3]),digest(middle):hashes(paths[3:5])})
             with patch.object(mega3.realistic,"read",return_value=review):
+                mega3.verify_sources(paths[:5],summaries[:5],new)
                 mega3.verify_sources(paths,summaries,new)
+                with patch.dict(summaries[3],source_sha256=old), self.assertRaises(RuntimeError):
+                    mega3.verify_sources(paths,summaries,new)
                 with self.assertRaises(RuntimeError):
                     mega3.verify_sources(paths,summaries,{"cli":"other"})
                 with self.assertRaises(RuntimeError):

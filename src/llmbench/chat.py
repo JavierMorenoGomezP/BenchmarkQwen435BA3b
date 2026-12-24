@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from . import ollama, quality, workload
+from . import applications, ollama, quality, workload
 from .profile import CONTEXT, DIGEST, MODEL, OUTPUT, REQUEST_SECONDS
 
 
@@ -135,7 +135,8 @@ def receive_llama(response, plan, stats, start):
                         stats["unverified_reasoning"] = True
                     else:
                         stats["answer"] = visible
-                    stats.update(quality.score(stats["answer"], plan["expected"]))
+                    scorer = applications if plan.get("phase5") else quality
+                    stats.update(scorer.score(stats["answer"], plan["expected"]))
                     details = usage.get("completion_tokens_details") or {}
                     count = details.get("reasoning_tokens")
                     if type(count) is int and 0 <= count <= stats["generation_tokens"]:
@@ -176,7 +177,7 @@ def receive_llama(response, plan, stats, start):
                 stats["reasoning_seen"] = True
         content = delta.get("content") or ""
         limit = 32768 if plan.get("scenario") else 16384
-        if plan.get("mega3_part") in (3, 6):
+        if plan.get("mega3_part") in (3, 6) or plan.get("phase5"):
             # Keep the same bounded character allowance per token for 16K/32K output trials.
             limit = max(limit, min(131072, 4 * plan["body"]["max_tokens"]))
         if not isinstance(content, str) or len(visible) + len(content) > limit:

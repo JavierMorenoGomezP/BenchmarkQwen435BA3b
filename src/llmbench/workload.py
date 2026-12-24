@@ -57,6 +57,9 @@ TASKS = {
 
 def fixture(plan, count):
     """Keep the same target records at evenly spaced positions as distractors grow."""
+    if plan.get("phase5") and plan["scenario"] != "audit":
+        from . import applications
+        return applications.fixture(plan, count)
     if plan.get("scenario"):
         from . import scenarios
         return scenarios.fixture(plan, count)

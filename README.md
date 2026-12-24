@@ -272,24 +272,50 @@ The [six-part experiment](docs/protocol.md#mega-3) runs the selected parts seque
 | 5 | How useful is 256K, including the same 96K inputs? | 54 |
 | 6 | Does exporting 96 records in groups of 24, 12 or 8 reduce errors? | 150 |
 
-The owner completed parts 1–3. See the [results](docs/state.md#mega-3-results). Part 3Bis is now required before part 4. It changes the instructions on four examples and adds eleven controls. Allow about 45–55 minutes with a 90-minute stop. For a separate review before 192K, run only the following from an Ubuntu terminal. Close unnecessary applications and inference clients, leave Ollama idle and keep the machine awake.
+[Mega 3 is complete](docs/state.md#mega-3-conclusions). All 597 requests have verified release, including the 256K allocation and 24 export jobs. The runner refuses repeats. Preview the final two schedules offline with the following command.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega3 --part3Bis --run
+PYTHONPATH=src python3 -B -m llmbench mega3 --part5 --part6
 ```
 
-Alternatively, queue all remaining parts in one command. Allow roughly 13 hours, with at most 90 minutes for 3Bis and six hours each for parts 4–6. Larger inputs have unmeasured costs. Omit any part that has already completed. Part 6 can also run independently.
+Each answer shows prompt processing and generation in tokens per second when measured. Generation includes reasoning. Each part ends with the median of each rate. During cooling, `hottest` is the current maximum across CPU, GPU edge, junction, memory and integrated GPU. The detailed sensor names stay in the event log.
 
-```bash
-cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega3 --part3Bis --part4 --part5 --part6 --run
-```
+Interactive terminals show correct answers in green and errors in red. Field scores use green for a full pass, yellow above 80% with partial credit, bright red for nonzero scores through 80%, and dark red for zero. A full field count with an invalid schema or budget stop remains red. Redirected output, JSON, `TERM=dumb` and `NO_COLOR` use plain text.
 
 Parts 4 and 5 also require measured headroom and accuracy at the previous size. A blocked check or operational failure ends the queue. Wrong answers and verified budget misses are recorded once. There is no short mode, automatic retry or resume. To interrupt press Ctrl+C once and wait for cleanup. Preserve the summaries and linked worker folders after any stop or reboot. Inspect them before further testing.
 
 ```bash
 ls -lt .local/smoke/mega3-p*.json
+```
+
+### Phase 5 · Application and resident confirmation
+
+Use the installed Q4_K_M weights with standalone llama.cpp on ROCm0, 64K context, 37 GPU layers, Q8_0 KV and MTP depth two. Keep your usual desktop applications open for the resident test. Leave Ollama idle and avoid other inference clients. The runner checks the saved Mega 3 evidence before the first load.
+
+| Part | Question | Requests | Estimated time |
+| --- | --- | ---: | ---: |
+| 1 | Which effort and output budget qualifies on new tasks? Can low export 96 shuffled records reliably? | 120 paired requests + 15 exports | ~4 h |
+| 2 | Does the selected profile stay correct and responsive after edits, repeated prompts and topic switches? | 30 sessions × 9 turns | ~4 h |
+
+Preview both parts offline by omitting `--run`. To queue both in one terminal, use your normal desktop setup throughout.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench phase5 --part1 --part2 --run
+```
+
+Alternatively, run one part at a time from the project directory. Keep the software and saved results unchanged between commands. Skip the first command if Part 1 already completed.
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench phase5 --part1 --run
+PYTHONPATH=src python3 -B -m llmbench phase5 --part2 --run
+```
+
+Each part has a six-hour limit. Actual duration depends on reasoning, cache reuse and cooling. Part 2 requires a [qualifying Part 1 profile](docs/protocol.md#phase-5--application-and-resident-confirmation). If neither qualifies, stop for review. There are no retries or automatic resumes. Press Ctrl+C once and wait for cleanup to interrupt. After a stop or reboot, preserve the summaries and linked worker directories for review.
+
+```bash
+ls -lt .local/smoke/phase5-p*.json
 ```
 
 ### Review

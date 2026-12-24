@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-22 · Phase 4.** [Mega 3 parts 1–3](#mega-3-results) completed 318 requests with verified release. Low effort with a 4K generation budget is the starting candidate. At 64K, xhigh with 8K output warrants consideration for harder tasks. No final default yet. Run 3Bis before 192K.
+**2026-12-24 · Phase 4 complete, Phase 5 ready for manual testing.** [Mega 3](#mega-3-conclusions) completed 597 requests with verified release. A 256K allocation processed up to 222,924 input tokens. The everyday candidate is 64K, 37 layers, Q8_0 KV, MTP two and low effort on the standalone ROCm0 worker. Confirmation on fresh tasks and under normal desktop load remains outstanding.
 
 ## Progress and next decision
 
@@ -20,7 +20,9 @@
 | 4 · Mega 2 rehearsal | All 11 workers exited cleanly. The warm requests reused 6,545 tokens each. Three isolated chats exhausted their output budgets. |
 | 4 · Mega 2 | Verified all 268 cases and 91 deferred repeats. No repeat fixed an error. |
 | 4 · Mega 3 parts 1–3 | Verified 318/318 releases and 190 strict answers. Markdown fences alone accounted for 87 failures. |
-| Next · Phase 4 | Qualify clearer output instructions at 128K in part 3Bis, then conditionally test 192K and 256K. |
+| 4 · Mega 3 parts 3Bis and 4 | Verified 75/75 releases and 60 strict answers. The revised import prompt passed 26/26. The 192K run kept 5.79 GiB free. |
+| 4 · Mega 3 parts 5 and 6 | 42/54 strict at 256K. Low effort exported all 96 records in one request on 3/3 logs. Off passed 0/12 complete jobs. |
+| Next · Phase 5 | [Two parts prepared offline](#phase-5--confirmation-ready). Compare two policies on new tasks, then test a qualifying policy in resident sessions. |
 
 ## Local evidence
 
@@ -367,11 +369,84 @@ Each row below describes the same 12 prompts per output allowance using 37 layer
 
 Low used at most 1,384 tokens, high 9,504 and xhigh 7,634. All xhigh answers were byte-identical across 8K, 16K and 32K. Low/4K and xhigh/8K both solved all three pinned Mega 2 examples. Keep low/4K for the controlled capacity study. Xhigh/8K is promising for harder tasks at 64K, with only 12 examples and no matching large-input evidence.
 
-#### Next owner run
+#### Part 3Bis · Revised instructions at 128K
 
-Use the [terminal commands](../README.md#phase-4--mega-3). Part 3Bis has 15 requests, about 45–55 minutes with a 90-minute stop. It qualifies revised instructions and creates nine identical 96K inputs across three allocations. For 192K require at least one directly usable answer on each task in 3Bis and more than 4.5 GiB free across both 128K controls with 33/Q4/off. Apply the same strict quality and memory rule to part 4 before 256K. Passing permits an experiment, not a recommendation. Part 6 independently compares exporting 96 records in groups of 96, 24, 12 or 8. Its 12-record condition tests whether the strong part 1 result transfers to a denser log.
+The owner ran 15 requests in 46 min 34 s, with 13 strict passes. The three matched import prompts and one previously missed audit now passed with the same data and revised instructions. Across all examples, imports passed 6/6 and audits 5/5. Traces passed 2/4, with one wrong calculation and one 4,096-token limit before visible text. The 33-layer configuration with Q4_0 K/V and MTP off retained 6.49 GiB minimum free VRAM. All requests used low effort. The same settings continued into part 4.
 
-The full remaining queue is 279 requests with no retries, about 12.8 hours estimated and 19.5 hours of combined limits. The timing beyond 128K is extrapolated. Hardware protections and temperature checks remain in force. All 189 offline tests passed, including simulated chaining and replay. Regenerated the 279 planned prompts with synthetic token counts and checked the saved history locally. No new inference during this review.
+#### Part 4 · 192K
+
+The 60 requests took 3 h 49 min 33 s. There were 47 strict passes, 10 wrong answers and three budget stops before visible text. No Markdown fences appeared in either new part. All four failed controls from part 2 passed with the revised instructions in 3Bis. This supports retaining the new wording, with limited evidence for generalization beyond these fixtures.
+
+| Input target | Imports | Cache traces | Audits | Strict total | Median prompt tok/s | Median generation tok/s | Median request |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8K | 4/4 | 3/4 | 4/4 | 11/12 | 1,410.5 | 31.5 | 24.5 s |
+| 48K | 4/4 | 0/4 | 3/4 | 7/12 | 1,341.6 | 25.2 | 63.6 s |
+| 96K | 4/4 | 2/4 | 4/4 | 10/12 | 1,131.2 | 19.0 | 125.0 s |
+| 144K | 4/4 | 2/4 | 3/4 | 9/12 | 972.8 | 15.2 | 204.2 s |
+| 163.2K | 4/4 | 3/4 | 3/4 | 10/12 | 919.9 | 14.0 | 230.7 s |
+
+The largest evaluated prompt was 167,187 tokens. At 85% occupancy, median prompt processing alone took 181.1 s. The nine matched 96K inputs produced identical visible output, including one empty answer at the limit, at both 128K and 192K. Both groups scored 7/9 with a median of 126.4 s. The larger allocation consumed about 0.70 GiB more VRAM. The same incorrect trace and budget stop persisted.
+
+The model followed imports in 20/20 cases but solved only 10/20 cache traces. Trace errors often involved the hit, miss and eviction counts. All three failed audits involved the same seed. The 20 audits recovered 225 of 240 requested records including a 12-record loss from one budget stop. Four examples per task at each size give too little evidence for a reliable cutoff. In particular the 48K dip does not establish that adding more input improves reasoning.
+
+**Resources.** All 75 workers exited with code zero and verified recovery. The 16,468 watchdog samples contained no warnings or faults. Minimum available RAM was 26.50 GiB and minimum free VRAM was 5.79 GiB. No sampled swap growth or full memory PSI avg10 pressure. Peak temperatures in °C were CPU 68.6, GPU edge 64, junction 85, memory 78 and integrated GPU 56. GPU memory was the hottest sensor selected at all 311 cooling checks. Six part 4 post-release waits reached 120 s. All ended at or below 60 °C. Eight nonfatal SVM messages were recorded.
+
+The configured cap stayed at 272 W. There were 1,987 higher power samples, peaking at 375 W in 3Bis and 366 W in part 4. The highest estimated rolling 60-second average was 264.3 W, using linear interpolation between adjacent watchdog samples within each worker. This measures driver telemetry and cannot establish instantaneous board draw.
+
+#### Part 5 · 256K
+
+The owner ran 54 cold requests in 4 h 15 min 15 s with 33/42 GPU layers, Q4_0 K/V, MTP off, low effort and a 4K generation budget. The weight build stayed Q4_K_M. The worker reported 1,440 MiB of GPU KV buffers and 360 MiB of CPU KV buffers. Minimum free VRAM was 5.055 GiB and available RAM was at least 26.42 GiB. One trace spent all 4,096 tokens before visible text, 11 completed with wrong answers and 42 passed. All replies with visible text were free of the earlier Markdown wrapper.
+
+| Target input | Imports | Cache traces | Audits | Strict total | Median prompt tok/s | Median generation tok/s | Median request |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8K | 3/3 | 2/3 | 3/3 | 8/9 | 1,367.1 | 32.3 | 23.3 s |
+| 64K | 2/3 | 2/3 | 2/3 | 6/9 | 1,265.5 | 22.9 | 86.5 s |
+| 96K | 3/3 | 1/3 | 3/3 | 7/9 | 1,133.0 | 19.0 | 126.5 s |
+| 128K | 3/3 | 2/3 | 2/3 | 7/9 | 1,022.8 | 16.4 | 192.6 s |
+| 192K | 3/3 | 2/3 | 3/3 | 8/9 | 855.1 | 12.5 | 284.3 s |
+| 217.6K | 2/3 | 2/3 | 2/3 | 6/9 | 801.7 | 11.4 | 339.4 s |
+
+The largest evaluated prompt was 222,924 tokens, about 85% of 262,144. That import example passed. Median prompt evaluation in the last group took 277.0 s and the slowest request took 578.1 s. The nine matched 96K prompts at 128K, 192K and 256K produced identical visible replies and generation counts, including the same empty answer. Each group scored 7/9. Median time stayed within 0.1 s of 126.4 s. Minimum free VRAM in those groups fell from 6.49 to 5.79 to 5.06 GiB. All nine matched 8K answers were also unchanged between 192K and 256K.
+
+Imports scored 16/18, audits 15/18 (209/216 records) and cache traces 11/18. Both import failures and all three audit failures involved seed 34002. In one import answer the selected rate was wrong. In another the rate was right but both computed results were wrong. Three examples per task at each size cannot support a sharp accuracy cutoff.
+
+#### Part 6 · Complete 96-record exports
+
+The owner ran 150 requests in 3 h 37 min 26 s at 64K, 37/42 layers, Q8_0 K/V and MTP two. Each strategy processed the same three 24K logs. Each slice received the entire log with a different requested range. All calls were cold and uncached. A job passes only when every required slice is exact. Times below are medians across the three jobs of summed request seconds, excluding checks, loading, release and cooling. The total output allowances differ across strategies.
+
+| Effort | Calls × records | Strict calls | Correct records | Exact jobs | Median seconds/job |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Low | 1 × 96 | 3/3 | 288/288 | 3/3 | 78.7 |
+| Low | 4 × 24 | 11/12 | 264/288 | 2/3 | 125.0 |
+| Low | 8 × 12 | 23/24 | 276/288 | 2/3 | 189.9 |
+| Low | 12 × 8 | 34/36 | 272/288 | 2/3 | 253.5 |
+| Off | 1 × 96 | 0/3 | 189/288 | 0/3 | 157.6 |
+| Off | 4 × 24 | 1/12 | 185/288 | 0/3 | 87.4 |
+| Off | 8 × 12 | 6/24 | 189/288 | 0/3 | 148.6 |
+| Off | 12 × 8 | 9/36 | 213/288 | 0/3 | 208.5 |
+
+Low passed 71/75 calls and 9/12 jobs. All four failed slices used the first log. The 52 mismatching records contained an extra literal `team ` prefix in the team value, with correct IDs and other values. Removing only that prefix in a diagnostic rescore would recover all four slices. Keep the official scores unchanged. Specify a bare team value and check the returned set of IDs and values in application code.
+
+Off passed 16/75 calls and 0/12 jobs. Of 59 failed calls, 58 returned extra IDs and one was truncated. One full response included every requested record correctly plus 520 extras. Full exports with low effort used 4,286–4,513 generated tokens including reasoning, beyond a 4K allowance. Retain the tested 16K allowance for this job. Mega 2 used yes/no markers, other examples and different budgets. The newer task used ordered numbers and an explicit count, so this cannot isolate the cause of the improvement.
+
+#### Mega 3 conclusions
+
+All seven stages including 3Bis took 22 h 28 min 32 s combined. The 597 requests used 261 distinct user prompt hashes, 28,802,909 input tokens and 703,348 generated tokens. Strict outcomes were 379 exact, 200 completed wrong and 18 at budget, including 17 without visible text. The mixed total includes repeated prompts, earlier formatting failures and 150 individual export calls. Use the paired task results for decisions. Regenerated the prompts, keys and strict scores and checked all 24 jobs for complete, disjoint coverage of the original 96 records. See [grouped evidence](evidence.csv). Final summary SHA-256 digests are `03b60fe879bbff50f799fce1fbf9703e0fbd4e5aa6c710142a04257dc63c081f` for part 5 and `e6d55d3187e39b869661bd9bf8c9bb45ad6546cad8312bdde779142cf3d48936` for part 6.
+
+**Resources.** All 597 workers exited zero with verified release. No warnings or blocking faults across 80,548 samples. Minimum free VRAM was 3.26 GiB across all configurations, 5.06 GiB in part 5 and 3.78 GiB in part 6. Minimum available RAM was 26.42 GiB. No sampled swap growth or full memory PSI avg10 activity. Peak CPU, GPU edge, junction and memory temperatures were 74.75, 67, 85 and 82 °C. The cap read 272 W throughout. The highest single reading was 375 W, and the highest estimated rolling 60-second average was 268.46 W over all 45,370 within-worker windows sampled at approximately one-second intervals. These estimates interpolate adjacent driver readings. They cannot establish instantaneous board power.
+
+**Decision.** Close the context sweep. For routine work try a 64K window, inputs around 32K or less when practical, 37 layers, Q8_0 cache, MTP two and low/4K. Compare xhigh/8K for harder tasks. For occasional large inputs use the measured 33-layer Q4_0 cache profile with MTP off and validate every answer. A 256K window is the largest allocation tested. Full occupancy and a reliable accuracy boundary remain unknown. For numbered exports prefer one low/16K call with exact ID and schema checks. These are standalone llama.cpp candidates. No general Ollama service default has been confirmed.
+
+### Phase 5 · Confirmation ready
+
+The [two-part plan](protocol.md#phase-5--application-and-resident-confirmation) holds the 64K standalone ROCm0 configuration fixed at 37 GPU layers, Q8_0 KV and MTP depth two. No live Phase 5 results yet.
+
+- Part 1 uses five blocks of 12 fresh application prompts at 8K, 24K and 48K input. Compare low/4K against xhigh/8K on identical user text, plus 15 independent shuffled 96-record exports with low/16K. Require at least 10/12 exact in each block with every regression and API case correct. Prefer the quicker qualifying policy on common correct cases. Judge exports separately at 15/15.
+- Part 2 requires a qualifying profile. Under normal desktop load, repeat ten independent nine-turn scripts in three rounds. Check cache reuse, repeatability, edits, follow-ups, topic changes, latency and resource recovery. Monitor the first worker for at least ten minutes including any idle hold. Review actual measured durations before making any sustained-use claim.
+
+Offline verification passed 205 tests. The saved Mega 3 chain verified through Part 6. The combined preview covers 135 cold requests and 270 resident-session requests. Synthetic token counts exercised all prompts with either possible winner. Live template rendering, cache behavior, cooling and duration remain unverified. Estimate about four hours per part from prior request and cooling times, with greater uncertainty for resident turns. Each part has a six-hour limit. No retries or automatic resumes.
+
+**Next action.** Run the [Phase 5 queue](../README.md#phase-5--application-and-resident-confirmation) on the normal desktop with no competing inference. Review the saved results before selecting a default. If neither policy qualifies, inspect Part 1 before further testing.
 
 ### What the installed model uses
 
