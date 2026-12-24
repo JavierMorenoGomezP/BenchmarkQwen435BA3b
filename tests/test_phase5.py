@@ -30,7 +30,8 @@ class Confirmation(unittest.TestCase):
             self.assertEqual(design["max_chats"],405)
             self.assertEqual(design["max_seconds"],43200)
             self.assertEqual(design["retries"],0)
-            for args in ([],["--part3"],["--part3Bis"],["--part2","--part1"],
+            for args in ([],["--part1Bis","--part3"],["--part3Bis"],["--part2","--part1"],
+                         ["--part1","--part1Bis"],["--part3","--part2"],["--part1Bis","--part1Bis"],
                          ["--part1","--part1"],["--part2","--short"],["--part1","--json"],
                          ["--part1","--retry-wrong"],["--part1","--engine","llama.cpp"]):
                 with self.assertRaises(SystemExit):
@@ -38,6 +39,74 @@ class Confirmation(unittest.TestCase):
             for endpoint in (proc,sock,prereq):
                 endpoint.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_followup_preview_and_order(self):
+        with patch("subprocess.Popen") as proc, patch("socket.socket") as sock, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["phase5","--part1Bis","--part2","--part3"]),0)
+            plan = json.loads(output.getvalue())
+            self.assertEqual([p["chats"] for p in plan["parts"]], [60, 270, 18])
+            self.assertEqual((plan["max_chats"],plan["max_seconds"]), (348, 36000))
+            proc.assert_not_called()
+            sock.assert_not_called()
+        original = dict(part=1, summary=dict(winner=None))
+        revised = dict(part=phase5.BIS, summary=dict(winner="xhigh"))
+        warm = dict(part=2, summary=dict(profile="xhigh"))
+        self.assertIsNone(phase5.require_next(phase5.BIS, original))
+        self.assertEqual(phase5.require_next(2, revised), "xhigh")
+        self.assertEqual(phase5.require_next(3, warm), "xhigh")
+        for part, previous in ((3, revised), (2, original), (phase5.BIS, revised), (2, warm), (3, None)):
+            with self.assertRaises(RuntimeError):
+                phase5.require_next(part, previous)
+
+    def test_revised_questions_and_block_gate(self):
+        order = list(phase5.trials(phase5.BIS))
+        self.assertEqual(len({t.seed for t in order}), 60)
+        self.assertFalse({t.seed for t in order} & {t.seed for t in phase5.trials(1)})
+        ops = []
+        rows = []
+        for i, t in enumerate(order, 1):
+            plan = phase5.plan_for(t, {}, i)
+            self.assertEqual((t.effort, plan["body"]["max_tokens"]), ("xhigh",8192))
+            data = workload.prepare(plan,lambda _: t.input_k*1024)
+            key = data["expected"]
+            text = data["body"]["messages"][0]["content"]
+            self.assertIn(applications.SCHEMAS[t.task], text)
+            if t.task == "patch":
+                self.assertNotEqual(key["before"], key["after"])
+                self.assertIn("defines FEE",text)
+            if t.task == "regression":
+                ops.append(key["operator"])
+                self.assertIn("CURRENT", text)
+                self.assertIn("SPECIFICATION", text)
+                self.assertNotEqual(key["observed"], key["required"])
+            rows.append(dict(trial=asdict(t), correct=True, free_vram_bytes=5*1024**3,
+                             chats=[dict(correct=True,done_reason="stop")]))
+        self.assertEqual(sorted(ops.count(op) for op in set(ops)),[3,4,4,4])
+        self.assertIsNone(phase5.summarize(phase5.BIS,rows[:-12])["winner"])
+        for i in [0,2]:
+            rows[i]["correct"] = rows[i]["chats"][0]["correct"] = False
+        self.assertEqual(phase5.summarize(phase5.BIS,rows)["winner"],"xhigh")
+        rows[-1]["correct"] = rows[-1]["chats"][0]["correct"] = False
+        self.assertIsNone(phase5.summarize(phase5.BIS,rows)["winner"])
+
+    def test_sustained_turns_are_matched_and_bounded(self):
+        trial = next(phase5.trials(3,"xhigh"))
+        plan = phase5.plan_for(trial,{},1)
+        first = workload.prepare(plan,lambda _:8192)
+        counts = iter([49152,24576,49152,49152])
+        turns = applications.sustained(plan,first,lambda _:next(counts))
+        self.assertEqual(len(turns),18)
+        self.assertEqual(plan["minimum_resident_s"],2700)
+        for i in range(0,18,6):
+            group = turns[i:i+6]
+            self.assertEqual([x["prompt_tokens"]//1024 for x in group],[8,48,48,48,24,24])
+            self.assertEqual([x["messages_sha256"] for x in group],[x["messages_sha256"] for x in turns[:6]])
+            self.assertEqual(group[-1]["min_idle_s"],240)
+            self.assertEqual(group[-1]["body"],group[-2]["body"])
+            self.assertEqual(len({x["messages_sha256"] for x in group}),5)
+        counts = iter([49152,24576,65536])
+        with self.assertRaisesRegex(ValueError,"reserve"):
+            applications.sustained(plan,first,lambda _:next(counts))
 
     def test_cold_schedule_and_matched_prompts(self):
         anchors = {}

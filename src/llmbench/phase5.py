@@ -1,6 +1,7 @@
 """Owner-selected application confirmation and normal-desktop resident sessions."""
 
 from dataclasses import asdict, dataclass
+import hashlib
 import http.client
 import signal
 from statistics import median
@@ -14,6 +15,10 @@ from . import applications, console, desktop, evidence, llama, mega, mega3, moni
 K = 1024
 WINDOW = 64*K
 LIMIT = 6*3600
+BIS = "1bis"
+LIMITS = {1: LIMIT, BIS: 3*3600, 2: LIMIT, 3: 3600}
+ESTIMATES = {1: 4, BIS: 1.5, 2: 4, 3: 1}
+REVIEWED_PART1 = "2fce280cb50b8c9bcf46f8e8a7725773e5791a054d406287eb9b3d83a6761f36"
 BUDGET = {"low": 4, "xhigh": 8}
 MANDATORY = ("regression", "api")
 # Ten distinct resident sessions. Repeat each in three different cold workers.
@@ -23,7 +28,7 @@ SESSIONS = (("patch", 8), ("state", 24), ("regression", 48), ("api", 8), ("patch
 
 @dataclass(frozen=True)
 class Trial:
-    part: int
+    part: int | str
     block: int
     task: str
     seed: int
@@ -50,34 +55,54 @@ def trials(part, winner=None):
                         yield Trial(1, block, task, seed, size, effort)
             for i, size in enumerate((8, 24, 40)):
                 yield Trial(1, block, "audit", 530000 + 10*block + i, size, "low")
+    elif part == BIS:
+        for block in range(1, 6):
+            for i, size in enumerate((8, 24, 48)):
+                for j, task in enumerate(applications.TASKS):
+                    # Fifteen consecutive regression seeds cycle through all four operators.
+                    seed = 560000 + j*100 + 3*(block-1) + i
+                    yield Trial(BIS, block, task, seed, size, "xhigh")
     elif part == 2 and winner in BUDGET:
         for repeat in range(1, 4):
             for index, (task, size) in enumerate(SESSIONS):
                 yield Trial(2, repeat, task, 550000 + index, size, winner)
+    elif part == 3 and winner in BUDGET:
+        yield Trial(3, 1, "api", 570000, 8, winner)
     else:
         raise ValueError("Part 2 needs a qualifying Part 1 profile")
 
 
 def preview(parts):
-    if parts not in ([1], [2], [1, 2]):
-        raise ValueError("Select --part1, --part2 or --part1 --part2 in order")
+    if parts not in ([1], [1, 2], [BIS], [BIS, 2], [BIS, 2, 3], [2], [2, 3], [3]):
+        raise ValueError("Select consecutive Phase 5 parts in order: --part1Bis --part2 --part3")
     plans = []
     for part in parts:
-        workers = len(list(trials(part, "low")))
+        workers = len(list(trials(part, "xhigh")))
+        chats = workers
         if part == 1:
             details = dict(blocks=5, tasks=applications.TASKS, input_k=[8, 24, 48],
                            paired_output_k=BUDGET, export_input_k=[8, 24, 40], export_output_k=16,
                            qualification="10/12 per block including every regression and API task. "
                                          "Prefer lower median time on common correct cases. "
                                          "Score the 15 shuffled exports separately.")
-        else:
+        elif part == BIS:
+            details = dict(blocks=5, tasks=applications.TASKS, input_k=[8, 24, 48],
+                           effort="xhigh", output_k=8, fixture_version=2,
+                           qualification="Stop at first block below 10/12 or any regression or API miss in a block.")
+        elif part == 2:
+            chats *= len(applications.TURNS)
             details = dict(cold_rounds=3, sessions=SESSIONS, turns=applications.TURNS,
-                           pilot_minimum_s=600, profile="Only the verified Part 1 winner",
+                           pilot_minimum_s=600, profile="Only a verified qualifying policy",
                            desktop="Owner's normal applications open. No competing inference.")
-        plans.append(dict(part=part, workers=workers, chats=workers*(1 if part == 1 else len(applications.TURNS)),
-                          estimated_hours=4, max_seconds=LIMIT, **details))
+        else:
+            chats = len(applications.SUSTAINED_TURNS)
+            details = dict(cycles=3, turns_per_cycle=applications.SUSTAINED, input_k=[8, 48, 48, 48, 24, 24],
+                           cycle_offsets_s=applications.OFFSETS, minimum_resident_s=2700, minimum_idle_s=240,
+                           profile="Only the verified Part 2 profile")
+        plans.append(dict(part=part, workers=workers, chats=chats,
+                          estimated_hours=ESTIMATES[part], max_seconds=LIMITS[part], **details))
     return dict(offline=True, parts=plans, max_chats=sum(p["chats"] for p in plans),
-                estimated_hours=4*len(parts), max_seconds=LIMIT*len(parts), retries=0,
+                estimated_hours=sum(ESTIMATES[p] for p in parts), max_seconds=sum(LIMITS[p] for p in parts), retries=0,
                 model="installed Q4_K_M", device="ROCm0", layers=37, kv="q8_0", mtp=2,
                 context=WINDOW, temperature=0, cooldown_s=smoke.COOL_CHECKS, below_c=60,
                 final_max_c=70, minimum_free_vram_gib_exclusive=3)
@@ -99,9 +124,15 @@ def plan_for(trial, anchors, index):
                 final_limit_c=70, retry=False, case_number=index)
     if audit:
         plan["audit_range"] = [1, 96]
+    if trial.part != 1:
+        fixture = f"app-{trial.task}-v2" if trial.part != 3 else "app-sustained-v2"
+        plan.update(revised=True, fixture=fixture, source_workload=fixture)
     if trial.part == 2:
         plan.update(resident=True, max_chat_requests=len(applications.TURNS),
                     minimum_resident_s=600 if index == 1 else 0)
+    if trial.part == 3:
+        plan.update(resident=True, max_chat_requests=len(applications.SUSTAINED_TURNS),
+                    minimum_resident_s=2700)
     if trial.anchor in anchors:
         mega.match_input(plan, {target: anchors[trial.anchor]})
     return plan
@@ -119,13 +150,22 @@ def measure(path, plan, result):
     turns = saved.get("turns", [saved])
     answers = result.get("responses") or [result["response"]]
     if plan.get("resident"):
-        if (tuple(x["case"] for x in turns) != applications.TURNS
-                or tuple(x["case"] for x in answers) != applications.TURNS
+        names = applications.SUSTAINED_TURNS if plan["phase5"] == 3 else applications.TURNS
+        if (tuple(x["case"] for x in turns) != names
+                or tuple(x["case"] for x in answers) != names
                 or result["resident_s"] < plan["minimum_resident_s"]):
             raise RuntimeError("Incomplete resident sequence")
         row["resident_s"] = result["resident_s"]
-        row["repeat_identical"] = answers[0]["answer"] == answers[1]["answer"]
-        row["return_identical"] = answers[0]["answer"] == answers[-1]["answer"]
+        if plan["phase5"] == 3:
+            for i, (turn, point, chat) in enumerate(zip(turns, result["checkpoints"], row["chats"], strict=True)):
+                if (point["case"] != turn["case"] or point["offset_s"] < turn["earliest_s"]
+                        or point["idle_s"] < turn["min_idle_s"]
+                        or turn["messages_sha256"] != turns[i % len(applications.SUSTAINED)]["messages_sha256"]):
+                    raise RuntimeError("Unverified sustained schedule")
+                chat.update(point)
+        else:
+            row["repeat_identical"] = answers[0]["answer"] == answers[1]["answer"]
+            row["return_identical"] = answers[0]["answer"] == answers[-1]["answer"]
         row["stale_answers"] = [turns[i]["case"] for i in range(1, len(turns))
                                 if turns[i]["expected"] != turns[i-1]["expected"]
                                 and answers[i]["answer"] == answers[i-1]["answer"]
@@ -141,11 +181,34 @@ def measure(path, plan, result):
     return row
 
 
+def block_score(rows):
+    exact = sum(r["correct"] for r in rows)
+    mandatory = sum(r["correct"] for r in rows if r["trial"]["task"] in MANDATORY)
+    return dict(exact=exact, mandatory=mandatory, passed=len(rows) == 12 and exact >= 10 and mandatory == 6)
+
+
 def summarize(part, rows):
     chats = [c for row in rows for c in row["chats"]]
     summary = dict(chats=len(chats), exact=sum(c["correct"] for c in chats),
                    exhausted=sum(c["done_reason"] == "length" for c in chats),
                    min_free_vram_gib=min(r["free_vram_bytes"] for r in rows)/desktop.GIB)
+    if part == BIS:
+        blocks = [block_score(rows[i:i+12]) for i in range(0, len(rows), 12)]
+        passed = len(blocks) == 5 and all(b["passed"] for b in blocks)
+        return dict(summary, blocks=blocks, winner="xhigh" if passed else None)
+    if part == 3:
+        cycles = []
+        width = len(applications.SUSTAINED)
+        for i in range(0, len(chats), width):
+            group = chats[i:i+width]
+            cycles.append(dict(exact=sum(c["correct"] for c in group),
+                               median_request_s=median(c["elapsed_s"] for c in group),
+                               after_idle_s=group[-1]["elapsed_s"], idle_s=group[-1]["idle_s"],
+                               after_idle_correct=group[-1]["correct"], cached_after_idle=group[-1]["cached_tokens"],
+                               free_vram_bytes=group[0]["free_vram_bytes"],
+                               available_ram_bytes=group[0]["available_ram_bytes"]))
+        return dict(summary, profile=rows[0]["trial"]["effort"], cycles=cycles,
+                    resident_s=rows[0]["resident_s"], stale_answers=len(rows[0]["stale_answers"]))
     if part == 2:
         summary["profile"] = rows[0]["trial"]["effort"]
         summary["perfect_sessions"] = sum(r["correct"] for r in rows)
@@ -200,47 +263,73 @@ def worker_plan(trial, anchors, index, name, controls, rest=None):
     return plan
 
 
+def require_next(part, previous):
+    if part == 1 and previous is None:
+        return None
+    if not previous:
+        raise RuntimeError("This selection requires completed Phase 5 Part 1")
+    summary = previous["summary"]
+    if part == BIS and previous["part"] == 1 and summary["winner"] is None:
+        return None
+    if part == 2:
+        if summary.get("winner") not in BUDGET:
+            raise RuntimeError("Neither policy qualified. Review the comparison before resident testing")
+        if previous["part"] in (1, BIS):
+            return summary["winner"]
+    if part == 3 and previous["part"] == 2 and summary["profile"] in BUDGET:
+        return summary["profile"]
+    raise RuntimeError("Missing or repeated Phase 5 part. No repeats or automatic resume")
+
+
 def prerequisites(parts):
-    """Only a complete verified cold comparison can authorize the resident sequence."""
+    """Rebuild the chain from Mega 3 through each complete authorized part."""
     history = evidence.runs()
-    paths = list((evidence.ROOT / "smoke").glob("phase5-*.json"))
-    if not paths:
-        if parts[0] != 1:
-            raise RuntimeError("Part 2 requires completed Phase 5 Part 1")
-        previous = None
-        before = len(history)
-    else:
-        if len(paths) != 1 or parts != [2]:
-            raise RuntimeError("Existing Phase 5 activity. No repeats or automatic resume")
-        previous = realistic.read(paths[0])
-        sequence = list(trials(1))
-        if (previous["part"] != 1 or previous["id"] != paths[0].stem or previous["status"] != "completed"
-                or previous["source_sha256"] != realistic.current_sources()
-                or previous["order"] != [asdict(c) for c in sequence]
-                or len(previous["runs"]) != len(sequence)):
+    batches = {}
+    sources = realistic.current_sources()
+    for path in (evidence.ROOT / "smoke").glob("phase5-*.json"):
+        batch = realistic.read(path)
+        part = batch["part"]
+        if (part not in LIMITS or part in batches or batch["status"] != "completed"
+                or batch["id"] != path.stem or not path.stem.startswith(f"phase5-p{part}-")):
             raise RuntimeError("Changed or unfinished Phase 5 comparison")
-        before = len(history) - len(sequence)
-        if before < 0:
-            raise RuntimeError("Incomplete Phase 5 history")
+        # Only the actual reviewed Part 1 may precede the revised software.
+        if batch["source_sha256"] != sources and (
+                part != 1 or hashlib.sha256(path.read_bytes()).hexdigest() != REVIEWED_PART1):
+            raise RuntimeError("Unreviewed Phase 5 software or evidence transition")
+        batches[part] = batch
+    before = len(history) - sum(len(b["runs"]) for b in batches.values())
+    if before < 0:
+        raise RuntimeError("Incomplete Phase 5 history")
+    if not batches:
+        require_next(parts[0], None)
     controls, _, known, _ = mega3.prior_parts(history[:before])
     if set(known) != set(mega3.TITLES):
         raise RuntimeError("Complete and review all Mega 3 parts first")
     source = known[6]["id"]
-    if previous:
+    previous = None
+    for part in LIMITS:
+        if part not in batches:
+            continue
+        batch = batches[part]
+        sequence = list(trials(part, require_next(part, previous)))
+        if (batch["source_batch"] != (previous["id"] if previous else source)
+                or batch["order"] != [asdict(c) for c in sequence] or len(batch["runs"]) != len(sequence)):
+            raise RuntimeError("Changed Phase 5 predecessor or schedule")
         anchors = {}
-        if previous["source_batch"] != source:
-            raise RuntimeError("Changed Phase 5 predecessor")
-        for i, (trial, path, row) in enumerate(zip(sequence, history[before:], previous["runs"], strict=True), 1):
+        paths = history[before:before+len(sequence)]
+        for i, (trial, path, row) in enumerate(zip(sequence, paths, batch["runs"], strict=True), 1):
             manifest = realistic.read(path / "manifest.json")
-            plan = worker_plan(trial, anchors, i, previous["id"], controls)
+            plan = worker_plan(trial, anchors, i, batch["id"], controls)
             saved = dict(manifest["plan"])
             saved.pop("rest_started", None)
-            if (saved != plan or manifest["source_sha256"] != previous["source_sha256"]
+            if (saved != plan or manifest["source_sha256"] != batch["source_sha256"]
                     or path.name != row["run_id"] or measure(path, plan, realistic.read(path/"result.json")) != row):
                 raise RuntimeError("Changed Phase 5 worker or unrelated later activity")
             anchors.setdefault(trial.anchor, row)
-        if summarize(1, previous["runs"]) != previous["summary"]:
+        if summarize(part, batch["runs"]) != batch["summary"]:
             raise RuntimeError("Changed Phase 5 qualification")
+        before += len(sequence)
+        previous = batch
     return controls, source, previous
 
 
@@ -255,18 +344,16 @@ def run(preflight, parts):
         rest = None
         print(f"Phase 5  |  {design['max_chats']} chats maximum  |  no retries", flush=True)
         for part in parts:
-            winner = previous["summary"]["winner"] if previous else None
-            if part == 2 and winner not in BUDGET:
-                raise RuntimeError("Neither policy qualified. Review Part 1 before resident testing")
+            winner = require_next(part, previous)
             if part != parts[0]:
                 started = time.monotonic()
-            deadline = started + LIMIT - realistic.CLEANUP_RESERVE
+            deadline = started + LIMITS[part] - realistic.CLEANUP_RESERVE
             sequence = list(trials(part, winner))
             name = f"phase5-p{part}-" + uuid4().hex
             path = evidence.output_dir("smoke") / (name + ".json")
             batch = dict(id=name, part=part, selected_parts=parts, status="incomplete",
                          source_batch=previous["id"] if previous else source, source_sha256=sources,
-                         max_seconds=LIMIT, order=[asdict(c) for c in sequence], runs=[])
+                         max_seconds=LIMITS[part], order=[asdict(c) for c in sequence], runs=[])
             evidence.save(path, batch)
             print(f"Part {part}  |  {path}", flush=True)
             anchors = {}
@@ -309,6 +396,13 @@ def run(preflight, parts):
                     batch["elapsed_s"] = time.monotonic()-started
                     evidence.save(path, batch)
                     llama.verify_files(verified, plan)
+                    if part == BIS and index % 12 == 0:
+                        block = block_score(batch["runs"][-12:])
+                        print(f"Block {trial.block}/5  |  {block['exact']}/12 exact  |  "
+                              f"{block['mandatory']}/6 mandatory", flush=True)
+                        if not block["passed"]:
+                            batch["summary"] = summarize(part, batch["runs"])
+                            raise RuntimeError(f"Block {trial.block} did not qualify. Need 10/12 and 6/6 mandatory")
                 summary = summarize(part, batch["runs"])
                 batch.update(status="completed", summary=summary, elapsed_s=time.monotonic()-started)
                 evidence.save(path, batch)
@@ -328,6 +422,11 @@ def run(preflight, parts):
                 for effort, metrics in summary["profiles"].items():
                     print(f"{effort:8}{metrics['exact']}/60  |  qualified {metrics['qualified']}")
                 print(f"Exports {summary['exports']['exact']}/15  |  resident candidate {summary['winner'] or 'none'}")
+            elif part == BIS:
+                print("All five blocks qualified for resident testing.")
+            elif part == 3:
+                print(f"Resident {summary['resident_s']/60:.1f} min  |  "
+                      f"correct after idle {sum(c['after_idle_correct'] for c in summary['cycles'])}/3")
             else:
                 print(f"Perfect sessions  {summary['perfect_sessions']}/{len(sequence)}")
             print(f"Evidence  {path}", flush=True)

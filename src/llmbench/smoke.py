@@ -187,6 +187,8 @@ def prepare_workload(plan, record, result, watcher, server):
             prepared.update(suite.prepare(plan, server.count_tokens))
             if plan.get("phase5") == 2:
                 prepared["turns"] = applications.session(plan, prepared, server.count_tokens)
+            elif plan.get("phase5") == 3:
+                prepared["turns"] = applications.sustained(plan, prepared, server.count_tokens)
             if plan.get("matrix"):
                 prepare_count = prepared["prompt_tokens"]
                 if abs(prepare_count - plan.get("matched_tokens", prepare_count)) > 8:
@@ -303,15 +305,36 @@ def verify_release(record, result, watcher):
     raise TimeoutError("Release or memory recovery unverified")
 
 
-def standalone_requests(plan, record, result, watcher, server):
+def resident_wait(until, record, result, watcher, server):
+    remaining = until - time.monotonic()
+    if remaining > 1:
+        print(f"Idle    Monitoring resident worker for {remaining:.0f} s.", flush=True)
+    # Cooling samples have their own accumulator. Take a fresh worker reading
+    # even when cooling already used up the scheduled idle interval.
+    while True:
+        server.check()
+        packet = watcher.next(record)
+        if packet:
+            observe(result, packet)
+            worker_sample(server, record, result, "resident")
+            if time.monotonic() >= until:
+                break
+    if not server.idle() or server.placement() != result["model"]:
+        raise RuntimeError("Resident worker changed during idle period")
+
+
+def standalone_requests(plan, record, result, watcher, server, ready):
     cases = plan.get("cases", [{}])
-    session = plan.get("phase5") == 2
-    if session and (not plan.get("resident") or tuple(c["case"] for c in cases) != applications.TURNS):
+    sustained = plan.get("phase5") == 3
+    session = plan.get("phase5") in (2, 3)
+    names = applications.SUSTAINED_TURNS if sustained else applications.TURNS
+    if session and (not plan.get("resident") or tuple(c["case"] for c in cases) != names):
         raise RuntimeError("Unexpected resident session")
     if len(cases) != plan["max_chat_requests"] or (not session and len(cases) not in (1, 3)):
         raise RuntimeError("Unexpected request count")
     if "cases" in plan:
         result["responses"] = []
+    ended = ready
     for index, case in enumerate(cases):
         if index and plan.get("resident"):
             thermal_wait(record, result, watcher, server=server)
@@ -330,10 +353,22 @@ def standalone_requests(plan, record, result, watcher, server):
                     raise RuntimeError("Resource warning between requests")
                 if packet["monotonic"] >= ended:
                     break
+        if sustained:
+            until = max(ready + case["earliest_s"], ended + case["min_idle_s"])
+            resident_wait(until, record, result, watcher, server)
+            now = time.monotonic()
+            sample = result["last"]
+            if max(sample[k] for k in plan["idle_below_c"]) > 70:
+                raise RuntimeError("Excessive heat after resident idle period")
+            point = dict(case=case["case"], offset_s=now-ready, idle_s=now-ended,
+                         free_vram_bytes=sample["free_vram_bytes"], available_ram_bytes=sample["available_ram_bytes"])
+            result.setdefault("checkpoints", []).append(point)
+            record.event("resident_checkpoint", **point)
         if session:
             print(f"Turn    {index+1}/{len(cases)}  |  {case['case']}  |  "
                   f"{case['prompt_tokens']:,} input tokens", flush=True)
         request({**plan, **case}, record, result, watcher, server)
+        ended = time.monotonic()
         response = result["response"]
         if not index:
             result["load_to_answer_end_s"] = response["launch_to_request_s"] + response["elapsed_s"]
@@ -397,21 +432,9 @@ def standalone(plan, record, result, watcher):
             raise TimeoutError("llama.cpp loading deadline exceeded")
         if plan.get("experiment") == "workload":
             plan = prepare_workload(plan, record, result, watcher, server)
-        standalone_requests(plan, record, result, watcher, server)
-        if plan.get("phase5") == 2:
-            # Keep the first worker under observation for at least ten minutes,
-            # even if all nine planned turns have already completed.
-            until = ready + plan["minimum_resident_s"]
-            if time.monotonic() < until:
-                print("Pilot   Monitoring the idle resident worker until minute 10.", flush=True)
-            while time.monotonic() < until:
-                server.check()
-                packet = watcher.next(record)
-                if packet:
-                    observe(result, packet)
-                    worker_sample(server, record, result, "resident")
-            if not server.idle() or server.placement() != result["model"]:
-                raise RuntimeError("Resident worker changed before release")
+        standalone_requests(plan, record, result, watcher, server, ready)
+        if plan.get("phase5") in (2, 3):
+            resident_wait(ready + plan["minimum_resident_s"], record, result, watcher, server)
             result["resident_s"] = time.monotonic() - ready
     finally:
         server.stop()
@@ -728,7 +751,7 @@ def attempt(plan, preflight, prior, *, as_json=False):
                      score_budget=bool(plan.get("scenario") and not plan.get("resident")))
         if plan.get("mtp_test"):
             log = (record.path / "server.log").read_text(errors="replace")
-            if plan.get("phase5") == 2:
+            if plan.get("phase5") in (2, 3):
                 result["drafting"] = mtp.session_counters(result["responses"], log, plan["draft_max"])
             else:
                 result["drafting"] = mtp.counters(result["response"], log, plan["draft_max"])
@@ -736,7 +759,9 @@ def attempt(plan, preflight, prior, *, as_json=False):
             answer = result["response"]
             if not plan.get("resident") and answer.get("cached_tokens") != 0:
                 raise RuntimeError("Fixed-input comparison requires explicit zero prompt cache reuse")
-            required = ["generation_tok_s", "prompt_tok_s"]
+            required = ["generation_tok_s"]
+            if plan.get("phase5") != 3 or answer["evaluated_prompt_tokens"]:
+                required.append("prompt_tok_s")
             if answer["done_reason"] != "length":
                 required.append("first_visible_s")
             if any(answer.get(key) is None for key in required):

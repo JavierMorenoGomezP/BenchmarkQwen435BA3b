@@ -9,15 +9,31 @@ from . import ollama, workload
 TASKS = ("patch", "regression", "state", "api")
 TURNS = ("cold", "repeat", "question", "late_edit", "early_edit",
          "follow_up", "follow_up_2", "unrelated", "return")
+SUSTAINED = ("short", "long", "late_edit", "early_edit", "boundary", "after_idle")
+OFFSETS = (0, 120, 240, 360, 480, 780)
+SUSTAINED_TURNS = tuple(f"cycle{cycle}_{name}" for cycle in range(1, 4) for name in SUSTAINED)
+COMPARISONS = (("<", "<="), ("<=", "<"), (">", ">="), (">=", ">"))
+SCHEMAS = {
+    "patch": "file (string), replacement (string), before (integer), after (integer)",
+    "regression": "file (string), boundary (integer), observed (boolean), required (boolean), operator (string)",
+    "state": "balance (integer), declined (integer), duplicates (integer), last (integer)",
+    "api": "method (string), path (string), body (object containing only tenant (integer), service (integer), "
+           "region (string), count (integer), dry_run (boolean))",
+}
 RULE = (" Return exactly one bare JSON object, starting with { and ending with }. "
         "Use only the requested keys and literal JSON types. No Markdown or commentary.")
 
 
-def example(task, seed, *, early=0, late=0, question=0, resident=False):
+def example(task, seed, *, early=0, late=0, question=0, resident=False, revised=False):
     """Four relevant source fragments, a question and its independently computed key."""
     rng = random.Random(seed)
     entry, handler, config, helper = rng.sample(range(10000, 20000), 4)
     a, b, x = (rng.randint(3, 17) for _ in range(3))
+    if revised and task == "patch":
+        # Pick the same base value for every turn, distinct from both fee versions
+        # even after changing the question or appending either follow-up.
+        while any(x + offset in (b, b + 4) for offset in (0, 3, 5, 7)):
+            x = x % 17 + 1
     a += early
     b += late
     x += question
@@ -32,11 +48,16 @@ def example(task, seed, *, early=0, late=0, question=0, resident=False):
         prompt = (f"In m{entry}.py, price({x}) must instead use a fee of {x} with the same operator. "
                   "Change only the FEE assignment. Return file (filename string), replacement "
                   "(exact line with spaces around =), before and after (integer results).")
+        if revised:
+            prompt = (f"Start at m{entry}.py and follow the import of price. For price({x}), change "
+                      f"only the FEE assignment to {x}. Keep the arithmetic operator. Return the file "
+                      "that defines FEE, the replacement line with spaces around =, and the integer "
+                      "results before and after this change.")
         sign = 1 if op == "+" else -1
         expected = dict(file=f"m{handler}.py", replacement=f"FEE = {x}",
                         before=a*x + sign*b, after=a*x + sign*x)
     elif task == "regression":
-        op, fix = rng.choice([("<", "<="), ("<=", "<"), (">", ">="), (">=", ">")])
+        op, fix = COMPARISONS[seed % 4] if revised else rng.choice(COMPARISONS)
         fragments = [
             f"# m{config}.py\nBASE = {a}",
             f"# m{entry}.py\nfrom m{handler} import allowed",
@@ -49,6 +70,12 @@ def example(task, seed, *, early=0, late=0, question=0, resident=False):
                   f"For n={x}, identify the boundary regression. Return file (filename of the faulty "
                   "comparison), boundary (integer v where behavior changes), observed and required "
                   "(booleans at that v), and operator (corrected comparison symbol as a string).")
+        if revised:
+            prompt = (f"Follow the import of allowed from m{entry}.py. For n={x}, set boundary to "
+                      "limit(n) + EXTRA. Evaluate v equal to boundary. Return the file defining allowed. "
+                      "For observed, evaluate the CURRENT comparison in that file before any edits. "
+                      f"For required, evaluate the SPECIFICATION instead: accept v exactly when it is "
+                      f"{relation} the cutoff. Return the replacement comparison symbol as operator.")
         expected = dict(file=f"m{handler}.py", boundary=a*x+b, observed="=" in op,
                         required="=" in fix, operator=fix)
     elif task == "state":
@@ -93,6 +120,8 @@ def example(task, seed, *, early=0, late=0, question=0, resident=False):
                         body=dict(tenant=a, service=helper, region=region, count=min(x, b), dry_run=True))
     else:
         raise ValueError("Unknown application fixture")
+    if revised:
+        prompt += f" Exact JSON keys and types are {SCHEMAS[task]}."
     return fragments, prompt + RULE, expected
 
 
@@ -100,7 +129,8 @@ def fixture(plan, count, **changes):
     if not 8 <= count <= 10000:
         raise ValueError("Invalid snapshot size")
     seed = plan["seed"]
-    fragments, question, key = example(plan["scenario"], seed, resident=plan.get("resident"), **changes)
+    fragments, question, key = example(plan["scenario"], seed, resident=plan.get("resident"),
+                                       revised=plan.get("revised", False), **changes)
     positions = [count//30, count//3, 2*count//3, count-1-count//30]
     rng = random.Random(seed + 500000)
     lines = []
@@ -168,7 +198,8 @@ def session(plan, first, count_tokens):
             messages, key, tokens = other["body"]["messages"], other["expected"], other["prompt_tokens"]
         elif name in ("follow_up", "follow_up_2"):
             changes["question"] += 2
-            _, question, key = example(plan["scenario"], plan["seed"], resident=True, **changes)
+            _, question, key = example(plan["scenario"], plan["seed"], resident=True,
+                                       revised=plan.get("revised", False), **changes)
             prior = turns[-1]
             messages = [*prior["body"]["messages"],
                         dict(role="assistant", content=json.dumps(prior["expected"])),
@@ -191,4 +222,36 @@ def session(plan, first, count_tokens):
         digest = hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
         turns.append(dict(case=name, warm=bool(turns), body=body, expected=key,
                           prompt_tokens=tokens, messages_sha256=digest))
+    return turns
+
+
+def sustained(plan, first, count_tokens):
+    """Keep the text and order identical across three cycles on the same worker."""
+    def prepare(task, size, offset):
+        spec = dict(plan, scenario=task, seed=plan["seed"] + offset,
+                    target_prompt_tokens=size, tolerance_tokens=min(plan["context"]//200, size//100),
+                    initial_records=size//38)
+        return spec, workload.prepare(spec, count_tokens)
+
+    spec, long = prepare("patch", 49152, 1)
+    _, boundary = prepare("regression", 24576, 2)
+    edits = []
+    for early in (0, 5):
+        text, key, _ = fixture(spec, long["rounds"][-1]["records"], early=early, late=4)
+        body = dict(long["body"], messages=[dict(role="user", content=text)])
+        tokens = count_tokens(body)
+        if (type(tokens) is not int or abs(tokens - spec["target_prompt_tokens"]) > spec["tolerance_tokens"]
+                or tokens + body["max_tokens"] + plan["margin_tokens"] > plan["context"]):
+            raise ValueError("Sustained edit outside token reserve")
+        edits.append(dict(body=body, expected=key, prompt_tokens=tokens))
+    cycle = (first, long, *edits, boundary, boundary)
+    turns = []
+    for i, name in enumerate(SUSTAINED_TURNS):
+        round_id, index = divmod(i, len(cycle))
+        data = cycle[index]
+        messages = data["body"]["messages"]
+        turns.append(dict(case=name, warm=bool(i), body=data["body"], expected=data["expected"],
+                          prompt_tokens=data["prompt_tokens"], earliest_s=900*round_id + OFFSETS[index],
+                          min_idle_s=240 if SUSTAINED[index] == "after_idle" else 0,
+                          messages_sha256=hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()))
     return turns

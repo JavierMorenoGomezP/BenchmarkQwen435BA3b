@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-24 · Phase 5 Part 1 completed, Part 2 blocked.** [Part 1](#phase-5--part-1-results) finished all 135 requests and verified every release. Neither policy qualified. Xhigh/8K is the stronger application candidate at 64K on the standalone ROCm0 worker. Resident behavior and a general default remain unconfirmed. [Mega 3](#mega-3-conclusions) established a maximum tested allocation of 256K with up to 222,924 input tokens.
+**2026-12-24 · Phase 5 Part 1 completed, Part 1Bis ready.** [Part 1](#phase-5--part-1-results) finished all 135 requests and verified every release. Neither policy qualified. Xhigh/8K is the stronger application candidate at 64K on the standalone ROCm0 worker. Resident behavior and a general default remain unconfirmed. [Mega 3](#mega-3-conclusions) established a maximum tested allocation of 256K with up to 222,924 input tokens.
 
 ## Progress and next decision
 
@@ -454,7 +454,13 @@ Both solved 45 cases. Median request time on those was 19.03 s low and 24.82 s x
 
 **Resources.** All 135 workers exited zero with verified release. There were no watchdog warnings or blocking faults in 14,128 logged samples. The known boot display advisory and eight nonfatal SVM notices did not stop the run. Free VRAM stayed at or above 3.77 GiB and available RAM at or above 26.68 GiB with no sampled swap growth. Peak CPU, GPU edge, junction and memory temperatures were 68.25, 59, 82 and 74 °C.
 
-**Proposed next action.** Test xhigh/8K with explicit file and JSON keys, current versus required behavior and genuine edits. Use five fresh 12-case blocks with the same pass criteria, stopping at the first disqualifying block. Keep historical scores unchanged. Only consider the resident test after qualification. No new runner or inference in this review.
+### Phase 5 · Follow-up ready
+
+The [follow-up queue](../README.md#phase-5--application-and-resident-confirmation) preserves the original disqualification. Part 1Bis tests xhigh/8K on five fresh 12-case blocks with explicit keys, genuine edits and clearer current versus required behavior. Stop after the first block below 10/12 or missing any mandatory case. Only a qualifying profile proceeds to Part 2 with 30 nine-turn sessions. Optional Part 3 requires a completed Part 2 and runs 18 turns in one worker for at least 45 minutes, including three after-idle checks. Review the [protocol](protocol.md#phase-5--application-and-resident-confirmation) before interpreting results.
+
+The reviewed Part 1 and Mega 3 evidence verified under the new runner. All 210 offline tests passed. A separate simulation completed all 348 requests in 91 mock workers, rechecked their evidence and blocked repetition. No live follow-up requests have run. Estimate 90 minutes, four hours and 45–60 minutes respectively, with limits of three, six and one hours.
+
+**Next action.** Start at Part 1Bis on the normal desktop. Review any stop before further testing. Keep the saved Part 1 run unchanged.
 
 ### What the installed model uses
 

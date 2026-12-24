@@ -291,28 +291,30 @@ ls -lt .local/smoke/mega3-p*.json
 
 ### Phase 5 · Application and resident confirmation
 
-Use the installed Q4_K_M weights with standalone llama.cpp on ROCm0, 64K context, 37 GPU layers, Q8_0 KV and MTP depth two. Keep your usual desktop applications open for the resident test. Leave Ollama idle and avoid other inference clients. The runner checks the saved Mega 3 evidence before the first load.
+[Part 1 completed](docs/state.md#phase-5--part-1-results). Neither policy qualified. Start the follow-up at **Part 1Bis**. It checks the original evidence and uses fresh tasks with clearer instructions. Keep the usual desktop applications open, Ollama idle and other inference clients inactive. All three stages use the installed Q4_K_M weights, standalone llama.cpp on ROCm0, 64K context, 37 GPU layers, Q8_0 KV, MTP depth two and xhigh with 8,192 output tokens.
 
 | Part | Question | Requests | Estimated time |
 | --- | --- | ---: | ---: |
-| 1 | Which effort and output budget qualifies on new tasks? Can low export 96 shuffled records reliably? | 120 paired requests + 15 exports | ~4 h |
+| 1Bis | Does xhigh qualify on fresh application tasks with explicit schemas? | 5 blocks × 12 cold requests | ~90 min |
 | 2 | Does the selected profile stay correct and responsive after edits, repeated prompts and topic switches? | 30 sessions × 9 turns | ~4 h |
+| 3 (optional) | Does one model load stay responsive through three cycles with long idle periods? | 1 session × 18 turns | 45–60 min |
 
-Preview both parts offline by omitting `--run`. To queue both in one terminal, use your normal desktop setup throughout.
+To queue all three in one terminal, run the following. Omit `--run` for an offline preview. Omit `--part3` to review Part 2 first.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench phase5 --part1 --part2 --run
+PYTHONPATH=src python3 -B -m llmbench phase5 --part1Bis --part2 --part3 --run
 ```
 
-Alternatively, run one part at a time from the project directory. Keep the software and saved results unchanged between commands. Skip the first command if Part 1 already completed.
+Alternatively, run one part at a time from the project directory. Keep the software and evidence unchanged between commands. Run each part once, in order, and stop if any command fails.
 
 ```bash
-PYTHONPATH=src python3 -B -m llmbench phase5 --part1 --run
+PYTHONPATH=src python3 -B -m llmbench phase5 --part1Bis --run
 PYTHONPATH=src python3 -B -m llmbench phase5 --part2 --run
+PYTHONPATH=src python3 -B -m llmbench phase5 --part3 --run
 ```
 
-Each part has a six-hour limit. Actual duration depends on reasoning, cache reuse and cooling. Part 2 requires a [qualifying Part 1 profile](docs/protocol.md#phase-5--application-and-resident-confirmation). If neither qualifies, stop for review. There are no retries or automatic resumes. Press Ctrl+C once and wait for cleanup to interrupt. After a stop or reboot, preserve the summaries and linked worker directories for review.
+The [protocol](docs/protocol.md#phase-5--application-and-resident-confirmation) limits 1Bis, 2 and 3 to three, six and one hours respectively. Expect about 6½ hours for the full queue. Part 1Bis stops at the first block below 10/12 or missing any regression or API case. Part 3 requires a completed Part 2. Deliberate idle pauses of several minutes are normal in Part 3. There are no retries or automatic resumes. Press Ctrl+C once and wait for cleanup to interrupt. After a stop or reboot, preserve the summaries and linked worker directories for review.
 
 ```bash
 ls -lt .local/smoke/phase5-p*.json

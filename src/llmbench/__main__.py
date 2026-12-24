@@ -103,9 +103,11 @@ def main(argv=None):
     parser.add_argument("--resume-235", action="store_true",
                         help="Continue the reviewed Mega 2 stop at case 235, including deferred rechecks")
     parser.add_argument("--run", action="store_true", help="Authorize the selected Mega 2, Mega 3 or Phase 5 plan")
-    parser.add_argument("--part", type=lambda s: mega3.BIS if s.lower() == "3bis" else int(s),
-                        choices=mega3.TITLES, dest="parts", action="append",
-                        help="Select Mega 3 or Phase 5 parts in order. --part1 through --part6 and --part3Bis also work")
+    parser.add_argument("--part", type=lambda s: s.lower() if s.lower() in (mega3.BIS, phase5.BIS) else int(s),
+                        choices=[*mega3.TITLES, phase5.BIS], dest="parts", action="append",
+                        help="Select parts in order. Phase 5 also supports --part1Bis, --part2 and --part3")
+    parser.add_argument("--part1Bis", "--part1bis", dest="parts", action="append_const", const=phase5.BIS,
+                        help=argparse.SUPPRESS)
     parser.add_argument("--part3Bis", dest="parts", action="append_const", const=mega3.BIS,
                         help=argparse.SUPPRESS)
     for number in mega3.TITLES:

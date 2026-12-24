@@ -221,7 +221,7 @@ class Realistic(unittest.TestCase):
         def worker(record, plan):
             plans.append(plan)
             server = Mock()
-            server.start_time = time.monotonic()
+            server.start_time = smoke.time.monotonic()
             server.process.returncode = 0
             active.update(server=server,tick=0)
             kv = plan["kv_type"]
@@ -243,6 +243,8 @@ class Realistic(unittest.TestCase):
             server.placement.side_effect = lambda: place(server)
             server.count_tokens.side_effect = (lambda body: plan["target_prompt_tokens"] +
                                                len(body["messages"])-1) if plan.get("phase5") else tokens
+            if plan.get("phase5") == 3:
+                server.count_tokens.side_effect = [8192, 49152, 24576, 49152, 49152]
             def connect(timeout):
                 calls.append(plan["case_number"])
                 data = json.loads((record.path/"workload.json").read_text())
@@ -250,6 +252,8 @@ class Realistic(unittest.TestCase):
                 if "turns" in data:
                     data = data["turns"][turn]
                 answer = data["expected"]
+                if fault == "mandatory" and plan["case_number"] == 2:
+                    answer = {}
                 if plan["case_number"] == 1 and not plan.get("phase5"):
                     answer["duplicates"] = 999
                 delta = {"content": json.dumps(answer)}
@@ -276,7 +280,7 @@ class Realistic(unittest.TestCase):
             time.sleep(0.001)
             active["tick"] += 1
             server = active.get("server")
-            row=reading(time.monotonic()+active["tick"])
+            row=reading(smoke.time.monotonic()+active["tick"])
             if server and not server.stop.called:
                 row["hardware"]["dedicated"]["vram_free_bytes"]=5*desktop.GIB
             row["hardware"]["dedicated"]["power_cap_w"]=272
@@ -297,13 +301,13 @@ class Realistic(unittest.TestCase):
             self.assertEqual(main(command),int(bool(fault)),self.output.getvalue()[-600:])
         pattern = "mega3-p1-*.json" if parts else "mega2-short-*.json"
         if action == "phase5":
-            pattern = f"phase5-p{parts[0][-1]}-*.json"
+            pattern = f"phase5-p{parts[0][6:].lower()}-*.json"
         batch=json.loads(next(self.root.glob("smoke/"+pattern)).read_text())
         return batch,plans,calls
 
     def mock_resident(self):
         controls = ("prior", {}, "mtp", {}, "short")
-        previous = dict(id="comparison", summary=dict(winner="low"))
+        previous = dict(id="comparison", part=1, summary=dict(winner="low"))
         self.enterContext(patch.object(phase5, "prerequisites", return_value=(controls,"source",previous)))
         self.enterContext(patch.object(phase5, "trials", side_effect=lambda *args: iter(
             [phase5.Trial(2, 1, "api", 550003, 8, "low")])))
@@ -329,6 +333,40 @@ class Realistic(unittest.TestCase):
         self.assertEqual(calls,[1,1,1])
         self.assertEqual(batch["status"],"stopped")
         self.assertIn("draft counts",batch["reason"])
+
+    def test_phase5_bad_block_stops_queue(self):
+        controls = ("prior", {}, "mtp", {}, "short")
+        previous = dict(id="original",part=1,summary=dict(winner=None))
+        with patch.object(phase5,"prerequisites",return_value=(controls,"source",previous)):
+            batch,plans,calls = self.simulate("mandatory",parts=["--part1Bis","--part2","--part3"],action="phase5")
+        self.assertEqual(len(plans),12)
+        self.assertEqual(calls,list(range(1,13)))
+        self.assertEqual(batch["status"],"stopped")
+        self.assertEqual(batch["summary"]["exact"],11)
+        self.assertEqual(batch["summary"]["blocks"][0]["mandatory"],5)
+        self.assertIsNone(batch["summary"]["winner"])
+        self.assertEqual(len(list(self.root.glob("smoke/phase5-*.json"))),1)
+
+    def test_phase5_sustained_worker_releases_after_three_cycles(self):
+        controls = ("prior", {}, "mtp", {}, "short")
+        previous = dict(id="resident",part=2,summary=dict(profile="xhigh"))
+        clock = Mock(wraps=time)
+        offset = 0
+        clock.monotonic.side_effect = lambda: time.monotonic()+offset
+        wait = smoke.resident_wait
+        def advance(until,*args):
+            nonlocal offset
+            offset += max(0,until-clock.monotonic())
+            wait(until,*args)
+        with patch.object(phase5,"prerequisites",return_value=(controls,"source",previous)), \
+                patch.object(smoke,"time",clock), patch.object(smoke,"resident_wait",side_effect=advance):
+            batch,plans,calls = self.simulate(parts=["--part3"],action="phase5")
+        self.assertEqual(len(plans),1)
+        self.assertEqual(calls,[1]*18)
+        self.assertEqual(batch["summary"]["exact"],18)
+        self.assertGreaterEqual(batch["summary"]["resident_s"],2700)
+        self.assertTrue(all(c["idle_s"] >= 240 for c in batch["summary"]["cycles"]))
+        self.assertEqual(batch["runs"][0]["release"], "verified")
 
     def test_phase5_compares_matched_cold_prompts_and_revalidates_part1(self):
         controls = ("prior", {}, "mtp", {}, "short")
