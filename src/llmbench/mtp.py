@@ -152,10 +152,25 @@ def match_pair(plan, first):
     plan.update(target_prompt_tokens=first["prompt_tokens"], tolerance_tokens=0)
 
 
+def logged_pairs(log):
+    return [(int(n), int(ok)) for ok, n in re.findall(
+        r"draft acceptance = [\d.]+\s*\(\s*(\d+) accepted /\s*(\d+) generated\)", log)]
+
+
+def session_counters(answers, log, depth):
+    # Each request gets a different proposal count. Compare the log in dispatch order.
+    rows = [counters(answer, "", depth) for answer in answers]
+    pairs = logged_pairs(log)
+    if pairs and pairs != [(r["draft_n"], r["draft_n_accepted"]) for r in rows]:
+        raise RuntimeError("Inconsistent resident MTP log")
+    total = sum(r["draft_n"] for r in rows)
+    accepted = sum(r["draft_n_accepted"] for r in rows)
+    return dict(draft_n=total, draft_n_accepted=accepted, acceptance_pct=100 * accepted / total)
+
+
 def counters(response, log, depth):
     """Verify actual proposals after cleanup. The server may also print counts in its log."""
-    pairs = [(int(n), int(ok)) for ok, n in re.findall(
-        r"draft acceptance = [\d.]+\s*\(\s*(\d+) accepted /\s*(\d+) generated\)", log)]
+    pairs = logged_pairs(log)
     if "draft_n" in response or "draft_n_accepted" in response:
         pairs.append((response.get("draft_n"), response.get("draft_n_accepted")))
     if not pairs:

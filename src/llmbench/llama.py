@@ -269,7 +269,7 @@ class Server:
 
     def count_tokens(self, body):
         prompt = self._format_request("/apply-template", body).get("prompt")
-        if not isinstance(prompt, str) or body["messages"][0]["content"] not in prompt:
+        if not isinstance(prompt, str) or any(m["content"] not in prompt for m in body["messages"]):
             raise ValueError("Template omitted or changed the input")
         if self.plan.get("thinking_case"):
             effort = self.plan["effort"]

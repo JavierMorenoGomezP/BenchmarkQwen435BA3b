@@ -71,12 +71,15 @@ def audit(plan, count, positions):
     if plan.get("fixture") == "audit-ranges-v2":
         question += (f" Include exactly {last-first+1} IDs, one per requested audit number. "
                      "Check for missing numbers before answering. Start with { and end with }.")
+    if plan.get("phase5"):
+        question += (" Include exactly 96 IDs. Return just the bare team name, for example "
+                     "'coral' instead of 'team coral'. Start with { and end with }.")
     return "\n".join(records + [question]), expected, positions
 
 
 def fixture(plan, count):
     task = plan["scenario"]
-    n = plan["target_records"] if plan.get("mega3_part") else TARGETS[task]
+    n = plan["target_records"] if plan.get("mega3_part") or plan.get("phase5") else TARGETS[task]
     if not n <= count <= (10000 if plan.get("mega3_part") else 5000):
         raise ValueError("Invalid scenario size")
     rng = random.Random(plan["seed"])
@@ -88,6 +91,8 @@ def fixture(plan, count):
                      "Start with { and end with }. No Markdown, code fences, backticks or commentary.")
         return text, expected, positions
     if task == "audit":
+        if plan.get("phase5"):
+            rng.shuffle(positions)
         return audit(plan, count, positions)
     selected = set(positions)
     if task == "export":

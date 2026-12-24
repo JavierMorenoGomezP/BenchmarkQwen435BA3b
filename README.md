@@ -272,14 +272,12 @@ The [six-part experiment](docs/protocol.md#mega-3) runs the selected parts seque
 | 5 | How useful is 256K, including the same 96K inputs? | 54 |
 | 6 | Does exporting 96 records in groups of 24, 12 or 8 reduce errors? | 150 |
 
-[Parts 1 through 4, including 3Bis](docs/state.md#mega-3-results), are complete. Part 4 passed the checks for testing 256K. Close unnecessary applications and inference clients, leave Ollama idle and keep the machine awake. Queue the two remaining parts in an Ubuntu terminal.
+[Mega 3 is complete](docs/state.md#mega-3-conclusions). All 597 requests have verified release, including the 256K allocation and 24 export jobs. The runner refuses repeats. Preview the final two schedules offline with the following command.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench mega3 --part5 --part6 --run
+PYTHONPATH=src python3 -B -m llmbench mega3 --part5 --part6
 ```
-
-Allow roughly eight hours for 204 requests, with a six-hour stop per part. The longest prompts have unmeasured costs. Use just `--part5` for the 54 capacity tests or just `--part6` for the 150 export requests. Omit completed parts.
 
 Each answer shows prompt processing and generation in tokens per second when measured. Generation includes reasoning. Each part ends with the median of each rate. During cooling, `hottest` is the current maximum across CPU, GPU edge, junction, memory and integrated GPU. The detailed sensor names stay in the event log.
 
@@ -289,6 +287,35 @@ Parts 4 and 5 also require measured headroom and accuracy at the previous size. 
 
 ```bash
 ls -lt .local/smoke/mega3-p*.json
+```
+
+### Phase 5 · Application and resident confirmation
+
+Use the installed Q4_K_M weights with standalone llama.cpp on ROCm0, 64K context, 37 GPU layers, Q8_0 KV and MTP depth two. Keep your usual desktop applications open for the resident test. Leave Ollama idle and avoid other inference clients. The runner checks the saved Mega 3 evidence before the first load.
+
+| Part | Question | Requests | Estimated time |
+| --- | --- | ---: | ---: |
+| 1 | Which effort and output budget qualifies on new tasks? Can low export 96 shuffled records reliably? | 120 paired requests + 15 exports | ~4 h |
+| 2 | Does the selected profile stay correct and responsive after edits, repeated prompts and topic switches? | 30 sessions × 9 turns | ~4 h |
+
+Preview both parts offline by omitting `--run`. To queue both in one terminal, use your normal desktop setup throughout.
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench phase5 --part1 --part2 --run
+```
+
+Alternatively, run one part at a time from the project directory. Keep the software and saved results unchanged between commands. Skip the first command if Part 1 already completed.
+
+```bash
+PYTHONPATH=src python3 -B -m llmbench phase5 --part1 --run
+PYTHONPATH=src python3 -B -m llmbench phase5 --part2 --run
+```
+
+Each part has a six-hour limit. Actual duration depends on reasoning, cache reuse and cooling. Part 2 requires a [qualifying Part 1 profile](docs/protocol.md#phase-5--application-and-resident-confirmation). If neither qualifies, stop for review. There are no retries or automatic resumes. Press Ctrl+C once and wait for cleanup to interrupt. After a stop or reboot, preserve the summaries and linked worker directories for review.
+
+```bash
+ls -lt .local/smoke/phase5-p*.json
 ```
 
 ### Review

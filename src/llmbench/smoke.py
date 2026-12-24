@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from . import console, desktop, evidence, llama, monitor, mtp, quality, workload
+from . import applications, console, desktop, evidence, llama, monitor, mtp, quality, workload
 from .chat import Chat
 from .profile import (ALLOCATION_CONTEXTS, CONTEXT, DIGEST, EFFORTS, OUTPUT, RELEASE_SECONDS, REQUEST_SECONDS, TEMPLATE,
                       WORKER_CONTEXTS, WORKLOAD_CONTEXTS, llama_preview, repeat_preview, smoke_preview, workload_preview)
@@ -185,6 +185,8 @@ def prepare_workload(plan, record, result, watcher, server):
         try:
             suite = quality if plan.get("thinking_case") and not plan.get("matrix") else workload
             prepared.update(suite.prepare(plan, server.count_tokens))
+            if plan.get("phase5") == 2:
+                prepared["turns"] = applications.session(plan, prepared, server.count_tokens)
             if plan.get("matrix"):
                 prepare_count = prepared["prompt_tokens"]
                 if abs(prepare_count - plan.get("matched_tokens", prepare_count)) > 8:
@@ -204,6 +206,8 @@ def prepare_workload(plan, record, result, watcher, server):
                 raise errors[0]
             ready = time.monotonic()
             evidence.save(record.path / "workload.json", prepared)
+            if "turns" in prepared:
+                plan = dict(plan, cases=prepared.pop("turns"))
             result["input"] = {key: value for key, value in prepared.items() if key not in ("body", "expected")}
             result["input"]["sizing_s"] = ready - started
             record.event("prompt_sized", **result["input"])
@@ -237,6 +241,8 @@ def request(plan, record, result, watcher, server=None):
     cap = 900 if plan.get("mega3_part") in (3, 4, 5, 6) else REQUEST_SECONDS
     if plan.get("mega3_part") == "3bis":
         cap = 360
+    if plan.get("phase5") == 1 and plan["scenario"] == "audit":
+        cap = 480
     deadline = time.monotonic() + min(cap, plan["timeout_seconds"])
     try:
         worker_sample(server, record, result, "chat")
@@ -299,7 +305,10 @@ def verify_release(record, result, watcher):
 
 def standalone_requests(plan, record, result, watcher, server):
     cases = plan.get("cases", [{}])
-    if len(cases) != plan["max_chat_requests"] or len(cases) not in (1, 3):
+    session = plan.get("phase5") == 2
+    if session and (not plan.get("resident") or tuple(c["case"] for c in cases) != applications.TURNS):
+        raise RuntimeError("Unexpected resident session")
+    if len(cases) != plan["max_chat_requests"] or (not session and len(cases) not in (1, 3)):
         raise RuntimeError("Unexpected request count")
     if "cases" in plan:
         result["responses"] = []
@@ -321,6 +330,9 @@ def standalone_requests(plan, record, result, watcher, server):
                     raise RuntimeError("Resource warning between requests")
                 if packet["monotonic"] >= ended:
                     break
+        if session:
+            print(f"Turn    {index+1}/{len(cases)}  |  {case['case']}  |  "
+                  f"{case['prompt_tokens']:,} input tokens", flush=True)
         request({**plan, **case}, record, result, watcher, server)
         response = result["response"]
         if not index:
@@ -333,6 +345,10 @@ def standalone_requests(plan, record, result, watcher, server):
             check_answer(response, plan["body"]["max_tokens"], plan["effort"])
             if response["cached_tokens"] is None or (not index and response["cached_tokens"] != 0):
                 raise RuntimeError("Unverified resident cache counts")
+            if session:
+                mtp.counters(response, "", plan["draft_max"])
+                if response["generation_tok_s"] is None or response["first_visible_s"] is None:
+                    raise RuntimeError("Missing resident timing")
             continue
         # Preserve normal cleanup for a completed but incorrect answer. The
         # outer scorer will fail the run after release, with no further calls.
@@ -382,6 +398,21 @@ def standalone(plan, record, result, watcher):
         if plan.get("experiment") == "workload":
             plan = prepare_workload(plan, record, result, watcher, server)
         standalone_requests(plan, record, result, watcher, server)
+        if plan.get("phase5") == 2:
+            # Keep the first worker under observation for at least ten minutes,
+            # even if all nine planned turns have already completed.
+            until = ready + plan["minimum_resident_s"]
+            if time.monotonic() < until:
+                print("Pilot   Monitoring the idle resident worker until minute 10.", flush=True)
+            while time.monotonic() < until:
+                server.check()
+                packet = watcher.next(record)
+                if packet:
+                    observe(result, packet)
+                    worker_sample(server, record, result, "resident")
+            if not server.idle() or server.placement() != result["model"]:
+                raise RuntimeError("Resident worker changed before release")
+            result["resident_s"] = time.monotonic() - ready
     finally:
         server.stop()
     if server.process.returncode not in (0, -15):
@@ -697,7 +728,10 @@ def attempt(plan, preflight, prior, *, as_json=False):
                      score_budget=bool(plan.get("scenario") and not plan.get("resident")))
         if plan.get("mtp_test"):
             log = (record.path / "server.log").read_text(errors="replace")
-            result["drafting"] = mtp.counters(result["response"], log, plan["draft_max"])
+            if plan.get("phase5") == 2:
+                result["drafting"] = mtp.session_counters(result["responses"], log, plan["draft_max"])
+            else:
+                result["drafting"] = mtp.counters(result["response"], log, plan["draft_max"])
         if "comparison_id" in plan:
             answer = result["response"]
             if not plan.get("resident") and answer.get("cached_tokens") != 0:

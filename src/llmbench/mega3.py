@@ -249,9 +249,10 @@ def verify_sources(paths, summaries, sources):
         raise RuntimeError("Mega 3 evidence or software differs from the reviewed versions")
 
 
-def prior_parts():
+def prior_parts(history=None):
     """Verify all previous parts and restore only prompt anchors, never job progress."""
-    history = evidence.runs()
+    if history is None:
+        history = evidence.runs()
     root = evidence.ROOT / "smoke"
     paths = list(root.glob("mega3-*.json"))
     summaries = [realistic.read(path) for path in paths]
