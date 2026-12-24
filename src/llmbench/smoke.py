@@ -238,7 +238,8 @@ def request(plan, record, result, watcher, server=None):
     result["response"] = None
     case = plan.get("case", "cold")
     record.event("request_started", case=case, monotonic=time.monotonic())
-    print(f"Sending {case} request. Ctrl+C cancels the client.", file=sys.stderr, flush=True)
+    hint = "Ctrl+C pauses after this request." if plan.get("phase5") else "Ctrl+C cancels the client."
+    print(f"Sending {case} request. {hint}", file=sys.stderr, flush=True)
     # Longer monitored requests are scoped to the reviewed Mega 3 plans.
     cap = 900 if plan.get("mega3_part") in (3, 4, 5, 6) else REQUEST_SECONDS
     if plan.get("mega3_part") == "3bis":
@@ -305,6 +306,10 @@ def verify_release(record, result, watcher):
     raise TimeoutError("Release or memory recovery unverified")
 
 
+class SessionPause(Exception):
+    """A deliberate pause at a request boundary, never a worker fault."""
+
+
 def resident_wait(until, record, result, watcher, server):
     remaining = until - time.monotonic()
     if remaining > 1:
@@ -319,6 +324,8 @@ def resident_wait(until, record, result, watcher, server):
             worker_sample(server, record, result, "resident")
             if time.monotonic() >= until:
                 break
+            if watcher.pause_requested():
+                raise SessionPause
     if not server.idle() or server.placement() != result["model"]:
         raise RuntimeError("Resident worker changed during idle period")
 
@@ -336,6 +343,8 @@ def standalone_requests(plan, record, result, watcher, server, ready):
         result["responses"] = []
     ended = ready
     for index, case in enumerate(cases):
+        if session and watcher.pause_requested():
+            raise SessionPause
         if index and plan.get("resident"):
             thermal_wait(record, result, watcher, server=server)
             if not server.idle() or server.placement() != result["model"]:
@@ -365,6 +374,8 @@ def standalone_requests(plan, record, result, watcher, server, ready):
             result.setdefault("checkpoints", []).append(point)
             record.event("resident_checkpoint", **point)
         if session:
+            if watcher.pause_requested():
+                raise SessionPause
             print(f"Turn    {index+1}/{len(cases)}  |  {case['case']}  |  "
                   f"{case['prompt_tokens']:,} input tokens", flush=True)
         request({**plan, **case}, record, result, watcher, server)
@@ -432,9 +443,16 @@ def standalone(plan, record, result, watcher):
             raise TimeoutError("llama.cpp loading deadline exceeded")
         if plan.get("experiment") == "workload":
             plan = prepare_workload(plan, record, result, watcher, server)
-        standalone_requests(plan, record, result, watcher, server, ready)
+        try:
+            standalone_requests(plan, record, result, watcher, server, ready)
+            if plan.get("phase5") in (2, 3):
+                resident_wait(ready + plan["minimum_resident_s"], record, result, watcher, server)
+        except SessionPause:
+            if not server.idle() or server.placement() != result["model"]:
+                raise RuntimeError("Cannot verify worker at pause")
+            result["operator_pause"] = True
+            record.event("operator_pause", turns=len(result["responses"]))
         if plan.get("phase5") in (2, 3):
-            resident_wait(ready + plan["minimum_resident_s"], record, result, watcher, server)
             result["resident_s"] = time.monotonic() - ready
     finally:
         server.stop()
@@ -687,7 +705,7 @@ def run(preflight, engine="ollama", weights="installed", *, repeat=False, contex
         return int(result["status"] != "passed")
 
 
-def attempt(plan, preflight, prior, *, as_json=False):
+def attempt(plan, preflight, prior, *, as_json=False, pause_requested=lambda: False):
     """Run a single plan inside the caller's exclusive evidence lock and deadline."""
     context = plan.get("context", CONTEXT)
     engine = plan.get("engine", "ollama")
@@ -745,7 +763,13 @@ def attempt(plan, preflight, prior, *, as_json=False):
         if context in WORKER_CONTEXTS and report["llama.cpp"].get("requested_context") != context:
             raise RuntimeError("Wrong allocation preflight")
         watcher = Watchdog(initial_caps(report["desktop"]))
+        watcher.pause_requested = pause_requested
         supervise(plan, record, result, watcher, report)
+        if result.get("operator_pause"):
+            thermal_wait(record, result, watcher)
+            result["status"] = "paused"
+            console.result(result, record.path, reviewing=False)
+            return result
         check_answer(result["response"], plan["body"]["max_tokens"] if long_input else OUTPUT,
                      plan["effort"] if plan.get("thinking_case") else None,
                      score_budget=bool(plan.get("scenario") and not plan.get("resident")))

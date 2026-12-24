@@ -6,6 +6,7 @@ import json
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import re
+import signal
 import tempfile
 import time
 import unittest
@@ -298,7 +299,8 @@ class Realistic(unittest.TestCase):
                 patch.object(desktop,"worker_readings",return_value=dict(storage_read_bytes=0)), \
                 patch("llmbench.__main__.preflight",side_effect=preflight),patch.object(monitor,"IGPU_MIN_AGE_S",-20):
             command = ([action, "--run", *parts] if parts else ["mega2","--run","--short","--retry-wrong"])
-            self.assertEqual(main(command),int(bool(fault)),self.output.getvalue()[-600:])
+            expected = 130 if fault == "pause" else int(bool(fault))
+            self.assertEqual(main(command),expected,self.output.getvalue()[-600:])
         pattern = "mega3-p1-*.json" if parts else "mega2-short-*.json"
         if action == "phase5":
             pattern = f"phase5-p{parts[0][6:].lower()}-*.json"
@@ -333,6 +335,47 @@ class Realistic(unittest.TestCase):
         self.assertEqual(calls,[1,1,1])
         self.assertEqual(batch["status"],"stopped")
         self.assertIn("draft counts",batch["reason"])
+
+    def test_operator_pause_preserves_partial_and_resumes_only_incomplete_session(self):
+        controls = ("prior", {}, "mtp", {}, "short")
+        known = {part:dict(id=f"source-{part}") for part in mega3.TITLES}
+        cold = list(phase5.trials(1))[:2]
+        warm = list(phase5.trials(2,"xhigh"))[:2]
+        original, send, summarize = phase5.plan_for, smoke.request, phase5.summarize
+        def shorten(*args):
+            return dict(original(*args), minimum_resident_s=0)
+        def pause(plan,*args):
+            send(plan,*args)
+            if plan["case_number"] == 2 and plan["case"] == "repeat":
+                signal.raise_signal(signal.SIGINT)
+        def scores(part,rows):
+            summary = summarize(part,rows)
+            if part == 1:
+                summary["winner"] = "xhigh"
+            return summary
+        with patch.object(mega3, "prior_parts", return_value=(controls,None,known,{})), \
+                patch.object(phase5,"plan_for",side_effect=shorten),patch.object(phase5,"summarize",side_effect=scores), \
+                patch.object(phase5, "trials", side_effect=lambda part,*args: iter(cold if part==1 else warm)):
+            self.simulate(parts=["--part1"],action="phase5")
+            with patch.object(smoke,"request",side_effect=pause):
+                paused,_,calls=self.simulate("pause",parts=["--part2"], action="phase5")
+            self.assertEqual(calls, [1]*9+[2]*2)
+            self.assertEqual(paused["status"],"paused")
+            self.assertEqual(paused["partial"][0]["turns"],2)
+            self.assertEqual(phase5.prerequisites([2])[-1],paused)
+            with self.assertRaisesRegex(RuntimeError,"paused"):
+                phase5.run(None,[2])
+            complete,_,calls=self.simulate(parts=["--part2","--resume"],action="phase5")
+            self.assertEqual(calls,[2]*9)
+            self.assertEqual(complete["summary"]["exact"],18)
+            self.assertEqual(complete["partial"],paused["partial"])
+            self.assertEqual(complete["runs"][0],paused["runs"][0])
+            self.assertEqual(phase5.prerequisites([3])[-1],complete)
+            with self.assertRaisesRegex(RuntimeError,"manual pause"):
+                phase5.run(None,[2],resume=True)
+            (self.root/"smoke"/paused["partial"][0]["run_id"]/"server.log").write_text("different")
+            with self.assertRaisesRegex(RuntimeError,"Changed Phase 5 worker"):
+                phase5.prerequisites([3])
 
     def test_phase5_bad_block_stops_queue(self):
         controls = ("prior", {}, "mtp", {}, "short")

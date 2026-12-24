@@ -103,6 +103,9 @@ def main(argv=None):
     parser.add_argument("--resume-235", action="store_true",
                         help="Continue the reviewed Mega 2 stop at case 235, including deferred rechecks")
     parser.add_argument("--run", action="store_true", help="Authorize the selected Mega 2, Mega 3 or Phase 5 plan")
+    parser.add_argument("--resume", action="store_true", help="Resume a manually paused Phase 5 queue")
+    parser.add_argument("--sleep", action="store_true",
+                        help="Power off 120 seconds after a live Phase 5 queue ends, including failure or pause")
     parser.add_argument("--part", type=lambda s: s.lower() if s.lower() in (mega3.BIS, phase5.BIS) else int(s),
                         choices=[*mega3.TITLES, phase5.BIS], dest="parts", action="append",
                         help="Select parts in order. Phase 5 also supports --part1Bis, --part2 and --part3")
@@ -120,11 +123,13 @@ def main(argv=None):
                         help="Resolve an unverified release after journal and recovery review")
     parser.add_argument("--json", action="store_true", help="Print full JSON instead of a summary")
     args = parser.parse_args(argv)
+    if (args.resume or args.sleep) and (args.action != "phase5" or not args.run):
+        parser.error("--resume and --sleep require phase5 with selected parts and --run")
     if args.parts and args.action not in ("mega3", "phase5"):
         parser.error("Part selection applies only to mega3 or phase5")
     if args.action in ("mega3", "phase5"):
         if any(value is not None and value is not False for key, value in vars(args).items()
-               if key not in ("action", "run", "parts")):
+               if key not in ("action", "run", "parts", "resume", "sleep")):
             parser.error(f"{args.action} accepts only selected parts and --run")
         try:
             design = (phase5 if args.action == "phase5" else mega3).preview(args.parts)
@@ -254,7 +259,7 @@ def main(argv=None):
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
             if args.action == "phase5":
-                return phase5.run(preflight, args.parts)
+                return phase5.run(preflight, args.parts, resume=args.resume, sleep=args.sleep)
             if args.action == "mega3":
                 return mega3.run(preflight, args.parts)
             if args.action == "mega2":

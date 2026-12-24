@@ -26,9 +26,9 @@ class Confirmation(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["phase5","--part1","--part","2"]),0)
             design = json.loads(output.getvalue())
-            self.assertEqual([p["chats"] for p in design["parts"]], [135,270])
-            self.assertEqual(design["max_chats"],405)
-            self.assertEqual(design["max_seconds"],43200)
+            self.assertEqual([p["chats"] for p in design["parts"]], [135,108])
+            self.assertEqual(design["max_chats"],243)
+            self.assertEqual(design["max_seconds"],32400)
             self.assertEqual(design["retries"],0)
             for args in ([],["--part1Bis","--part3"],["--part3Bis"],["--part2","--part1"],
                          ["--part1","--part1Bis"],["--part3","--part2"],["--part1Bis","--part1Bis"],
@@ -44,8 +44,8 @@ class Confirmation(unittest.TestCase):
         with patch("subprocess.Popen") as proc, patch("socket.socket") as sock, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["phase5","--part1Bis","--part2","--part3"]),0)
             plan = json.loads(output.getvalue())
-            self.assertEqual([p["chats"] for p in plan["parts"]], [60, 270, 18])
-            self.assertEqual((plan["max_chats"],plan["max_seconds"]), (348, 36000))
+            self.assertEqual([p["chats"] for p in plan["parts"]], [60, 108, 18])
+            self.assertEqual((plan["max_chats"],plan["max_seconds"]), (186, 25200))
             proc.assert_not_called()
             sock.assert_not_called()
         original = dict(part=1, summary=dict(winner=None))
@@ -168,9 +168,10 @@ class Confirmation(unittest.TestCase):
     def test_resident_turns_and_reserve(self):
         for effort in phase5.BUDGET:
             trials=list(phase5.trials(2,effort))
-            self.assertEqual(len(trials),30)
-            self.assertEqual([c.seed for c in trials[:10]],[c.seed for c in trials[20:]])
-            for i,c in enumerate(trials[:10],1):
+            self.assertEqual(len(trials),12)
+            self.assertEqual({(c.task,c.input_k) for c in trials},
+                             {(task,size) for task in applications.TASKS for size in (8,24,48)})
+            for i,c in enumerate(trials,1):
                 plan=phase5.plan_for(c,{},i)
                 self.assertEqual(plan["minimum_resident_s"],600 if i==1 else 0)
                 count=lambda body: c.input_k*1024+len(body["messages"])-1
@@ -229,3 +230,39 @@ class Confirmation(unittest.TestCase):
         for parts in ([1],[2],[1,2]):
             with self.assertRaises(RuntimeError):
                 phase5.prerequisites(parts)
+
+    def test_poweroff_countdown_is_cancellable_and_unprivileged(self):
+        with patch.object(phase5.time, "sleep") as delay, patch("subprocess.run") as run, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertTrue(phase5.poweroff())
+            delay.assert_called_once_with(120)
+            self.assertEqual(run.call_args.args[0],["/usr/bin/systemctl","--no-ask-password","poweroff"])
+            run.reset_mock()
+            delay.side_effect = KeyboardInterrupt
+            phase5.poweroff()
+            run.assert_not_called()
+            delay.side_effect = None
+            run.side_effect = PermissionError("denied")
+            self.assertFalse(phase5.poweroff())
+
+    def test_sleep_requires_explicit_live_run_and_started_queue(self):
+        def finish(*args):
+            args[-1].started = True
+            return status
+        with patch.object(phase5,"poweroff",return_value=True) as off, redirect_stderr(io.StringIO()), \
+                redirect_stdout(io.StringIO()), patch("subprocess.run") as proc:
+            for args in (["phase5","--part2","--sleep"], ["phase5","--part2","--resume"],
+                         ["preflight","--sleep"], ["mega3","--run","--part3","--sleep"],
+                         ["phase5","--part2","--sleep","--run"], ["phase5","--part2","--resume","--run"]):
+                with self.assertRaises(SystemExit):
+                    main(args)
+            off.assert_not_called()
+            proc.assert_not_called()
+            with patch.object(phase5, "prerequisites",return_value=(None,"source",None)), \
+                    patch.object(phase5, "dispatch",side_effect=finish):
+                for status in (0,1,130):
+                    self.assertEqual(main(["phase5","--part1","--run","--sleep"]),status)
+                    off.assert_called_once()
+                    off.reset_mock()
+                    self.assertEqual(main(["phase5","--part1","--run"]),status)
+                    off.assert_not_called()

@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-24 · Phase 5 Part 1 completed, Part 1Bis ready.** [Part 1](#phase-5--part-1-results) finished all 135 requests and verified every release. Neither policy qualified. Xhigh/8K is the stronger application candidate at 64K on the standalone ROCm0 worker. Resident behavior and a general default remain unconfirmed. [Mega 3](#mega-3-conclusions) established a maximum tested allocation of 256K with up to 222,924 input tokens.
+**2026-12-24 · Phase 5 Part 1Bis reviewed.** [Part 1Bis](#phase-5--part-1bis-results) stopped after block 4 with 45/48 exact and all releases verified. Xhigh/8K remains unqualified for unattended accuracy. A shorter resident diagnostic is ready for manual testing. [Mega 3](#mega-3-conclusions) established a maximum tested allocation of 256K with up to 222,924 input tokens.
 
 ## Progress and next decision
 
@@ -23,6 +23,7 @@
 | 4 · Mega 3 parts 3Bis and 4 | Verified 75/75 releases and 60 strict answers. The revised import prompt passed 26/26. The 192K run kept 5.79 GiB free. |
 | 4 · Mega 3 parts 5 and 6 | 42/54 strict at 256K. Low effort exported all 96 records in one request on 3/3 logs. Off passed 0/12 complete jobs. |
 | 5 · Application confirmation | [Part 1](#phase-5--part-1-results) scored 48/60 low, 57/60 xhigh and 4/15 shuffled exports. No profile qualified for Part 2. |
+| 5 · Part 1Bis | Xhigh missed one mandatory boundary case and two state cases. Retain the failed qualification and measure resident performance separately. |
 
 ## Local evidence
 
@@ -454,13 +455,23 @@ Both solved 45 cases. Median request time on those was 19.03 s low and 24.82 s x
 
 **Resources.** All 135 workers exited zero with verified release. There were no watchdog warnings or blocking faults in 14,128 logged samples. The known boot display advisory and eight nonfatal SVM notices did not stop the run. Free VRAM stayed at or above 3.77 GiB and available RAM at or above 26.68 GiB with no sampled swap growth. Peak CPU, GPU edge, junction and memory temperatures were 68.25, 59, 82 and 74 °C.
 
-### Phase 5 · Follow-up ready
+### Phase 5 · Part 1Bis results
 
-The [follow-up queue](../README.md#phase-5--application-and-resident-confirmation) preserves the original disqualification. Part 1Bis tests xhigh/8K on five fresh 12-case blocks with explicit keys, genuine edits and clearer current versus required behavior. Stop after the first block below 10/12 or missing any mandatory case. Only a qualifying profile proceeds to Part 2 with 30 nine-turn sessions. Optional Part 3 requires a completed Part 2 and runs 18 turns in one worker for at least 45 minutes, including three after-idle checks. Review the [protocol](protocol.md#phase-5--application-and-resident-confirmation) before interpreting results.
+The owner selected Part 1Bis alone. Batch `phase5-p1bis-81503b2d680140568fe57b2d644e6ae9` ran for 55 min 22 s and stopped at 48/60 scheduled cold requests. Summary SHA-256 `b20c879e5895babab5842ab06f873d179dc31dffebba0e54a4054e51e3082121`. Rechecked the predecessor chain, worker hashes, prompts, keys, scores and decision. Retain 45/48 exact (93.75%) with no budget stops. Blocks scored 12, 11, 12 and 10 out of 12. Block 4 passed the overall minimum but scored 5/6 mandatory. Block 5 could not change that result.
 
-The reviewed Part 1 and Mega 3 evidence verified under the new runner. All 210 offline tests passed. A separate simulation completed all 348 requests in 91 mock workers, rechecked their evidence and blocked repetition. No live follow-up requests have run. Estimate 90 minutes, four hours and 45–60 minutes respectively, with limits of three, six and one hours.
+| Input in 64K | Exact | Median request | Median prompt tok/s | Median generation tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| 8K | 16/16 | 8.82 s | 1,700 | 69.1 |
+| 24K | 13/16 | 18.33 s | 1,706 | 67.1 |
+| 48K | 16/16 | 36.23 s | 1,530 | 61.5 |
 
-**Next action.** Start at Part 1Bis on the normal desktop. Review any stop before further testing. Keep the saved Part 1 run unchanged.
+Patch and API each scored 12/12, regression 11/12 and state 10/12. At request 42, the model correctly proposed changing `>` to `>=` at 116 but said equality should be rejected under the new rule. Requests 19 and 43 reported zero duplicates instead of two. Request 43 also gave balance 39 instead of 65 and last transaction 105 instead of 106. All three answers were schema-valid. Only 24K had misses, but the examples differed across sizes. Do not infer a 24K limit or claim a causal improvement from revised wording.
+
+All 48 releases verified, with zero watchdog warnings or blocking faults in 3,266 samples. Minimum free VRAM was 3.81 GiB and available RAM 26.16 GiB with no sampled swap growth. Peak CPU, GPU edge, junction and memory temperatures were 67.1, 58, 82 and 70 °C. Keep the 64K standalone ROCm0 worker, 37 layers, Q8_0 KV, MTP depth two and xhigh/8K for diagnostics. Keep independent validation of boundary logic and state calculations.
+
+**Next action.** Run [Part 2](../README.md#phase-5--application-and-resident-confirmation) once on the normal desktop. Test one nine-turn session per task and input size, 108 calls in about two hours. Part 3 remains optional for a continuously loaded service. Its 18 calls span at least 45 minutes on a single worker. Neither phase qualifies a default. No further cold retest is planned.
+
+The revised runner revalidated the stopped archive. All 213 offline tests passed. A mock interruption in Part 3 preserved all 108 Part 2 answers and restarted only the continuous session. Manual pause, explicit resume, evidence integrity and optional shutdown are described in the [protocol](protocol.md#phase-5--application-and-resident-confirmation). No live resident requests or power-off attempts were made during implementation.
 
 ### What the installed model uses
 

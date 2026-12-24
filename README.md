@@ -291,30 +291,35 @@ ls -lt .local/smoke/mega3-p*.json
 
 ### Phase 5 · Application and resident confirmation
 
-[Part 1 completed](docs/state.md#phase-5--part-1-results). Neither policy qualified. Start the follow-up at **Part 1Bis**. It checks the original evidence and uses fresh tasks with clearer instructions. Keep the usual desktop applications open, Ollama idle and other inference clients inactive. All three stages use the installed Q4_K_M weights, standalone llama.cpp on ROCm0, 64K context, 37 GPU layers, Q8_0 KV, MTP depth two and xhigh with 8,192 output tokens.
+[Part 1Bis](docs/state.md#phase-5--part-1bis-results) stopped after 48 requests. Xhigh remains unqualified for unattended correctness. No repeat is needed. The remaining tests measure resident behavior using the installed Q4_K_M weights, standalone llama.cpp on ROCm0, 64K context, 37 GPU layers, Q8_0 KV, MTP depth two and xhigh with 8,192 output tokens. Keep your normal desktop open, Ollama idle and other inference clients inactive.
 
-| Part | Question | Requests | Estimated time |
-| --- | --- | ---: | ---: |
-| 1Bis | Does xhigh qualify on fresh application tasks with explicit schemas? | 5 blocks × 12 cold requests | ~90 min |
-| 2 | Does the selected profile stay correct and responsive after edits, repeated prompts and topic switches? | 30 sessions × 9 turns | ~4 h |
-| 3 (optional) | Does one model load stay responsive through three cycles with long idle periods? | 1 session × 18 turns | 45–60 min |
+| Part | Question | Requests | Estimate | Limit |
+| --- | --- | ---: | ---: | ---: |
+| 2 | How do cache reuse, source edits, follow-ups and topic switches affect latency and correctness? | 12 sessions × 9 turns | ~2 h | 3 h |
+| 3 (optional) | Does one model load stay responsive through three cycles with long idle periods? | 1 session × 18 turns | 45–60 min | 1 h |
 
-To queue all three in one terminal, run the following. Omit `--run` for an offline preview. Omit `--part3` to review Part 2 first.
+Run Part 2 alone or include `--part3` for the optional sustained test. Omit `--run` for a fully offline preview.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&
-PYTHONPATH=src python3 -B -m llmbench phase5 --part1Bis --part2 --part3 --run
+PYTHONPATH=src python3 -B -m llmbench phase5 --part2 --run
 ```
 
-Alternatively, run one part at a time from the project directory. Keep the software and evidence unchanged between commands. Run each part once, in order, and stop if any command fails.
+**Optional power-off.** Save other work before using `--sleep`. This example runs both parts and asks Ubuntu to power off 120 seconds after the queue ends, including failure or a deliberate pause. Leave the terminal open. To cancel shutdown press Ctrl+C during the countdown. Ubuntu may deny the request. The runner never elevates privileges or forces shutdown. Invalid arguments, a busy lock and blocked history checks do not start a countdown.
 
 ```bash
-PYTHONPATH=src python3 -B -m llmbench phase5 --part1Bis --run
-PYTHONPATH=src python3 -B -m llmbench phase5 --part2 --run
-PYTHONPATH=src python3 -B -m llmbench phase5 --part3 --run
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench phase5 --part2 --part3 --run --sleep
 ```
 
-The [protocol](docs/protocol.md#phase-5--application-and-resident-confirmation) limits 1Bis, 2 and 3 to three, six and one hours respectively. Expect about 6½ hours for the full queue. Part 1Bis stops at the first block below 10/12 or missing any regression or API case. Part 3 requires a completed Part 2. Deliberate idle pauses of several minutes are normal in Part 3. There are no retries or automatic resumes. Press Ctrl+C once and wait for cleanup to interrupt. After a stop or reboot, preserve the summaries and linked worker directories for review.
+**Pause and resume.** Press Ctrl+C once during testing. Allow the current request, release and cooling checks to finish. Wait for the `Paused` checkpoint. Reuse your original part selection with `--resume`. Add `--sleep` again only if you want power-off. For the two-part example use
+
+```bash
+cd ~/Projects/BenchmarkQwen435BA3b &&
+PYTHONPATH=src python3 -B -m llmbench phase5 --part2 --part3 --resume --run
+```
+
+Completed sessions are retained. The interrupted session starts cold again to restore cache conditions. Part 3 requires one continuous session and restarts from its beginning. Preserve the runner and evidence between commands. After a fault, uncertain release or unexpected reboot, inspect the evidence before further testing. See the [protocol](docs/protocol.md#phase-5--application-and-resident-confirmation).
 
 ```bash
 ls -lt .local/smoke/phase5-p*.json
