@@ -1,13 +1,13 @@
 """Read-only desktop discovery and resource sampling."""
 
+from operator import ge, le
 import os
+from pathlib import Path
 import platform
 import re
 import shlex
 import stat
 import subprocess
-from operator import ge, le
-from pathlib import Path
 
 SYS = Path("/sys")
 PROC = Path("/proc")

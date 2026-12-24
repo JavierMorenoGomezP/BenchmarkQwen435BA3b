@@ -1,4 +1,5 @@
 """Console-only formatting, including replays of incomplete results."""
+
 from contextlib import redirect_stdout
 import io
 import os

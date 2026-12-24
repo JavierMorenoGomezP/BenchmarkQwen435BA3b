@@ -1,14 +1,14 @@
 """Per-attempt evidence, including incomplete runs after a power loss."""
 
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
 import os
+from pathlib import Path
 import sys
 import time
-from contextlib import contextmanager
-from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -88,13 +88,13 @@ def _reviewed_stop(paths, batch_id, fingerprint, style, count):
 
 
 def reviewed_prose_stop():
-    return _reviewed_stop(runs()[-9:], profile.PROSE_REVIEW_BATCH, profile.PROSE_REVIEW_SHA256, "prose", 9)
+    return _reviewed_stop(runs()[-9:], profile.P3P8_REVIEW_BATCH, profile.P3P8_REVIEW_SHA256, "prose", 9)
 
 
 def thinking_prerequisites():
     paths = runs()[-12:]
-    first = _reviewed_stop(paths[:9], profile.PROSE_REVIEW_BATCH, profile.PROSE_REVIEW_SHA256, "prose", 9)
-    last = _reviewed_stop(paths[9:], profile.ENGLISH_REVIEW_BATCH, profile.ENGLISH_REVIEW_SHA256, "prose-v2", 3)
+    first = _reviewed_stop(paths[:9], profile.P3P8_REVIEW_BATCH, profile.P3P8_REVIEW_SHA256, "prose", 9)
+    last = _reviewed_stop(paths[9:], profile.P3P9_REVIEW_BATCH, profile.P3P9_REVIEW_SHA256, "prose-v2", 3)
     return first, last
 
 
@@ -180,8 +180,7 @@ class Record:
         self.path.mkdir(mode=0o700)
         sync_dir(self.path.parent)
         print(f"Saving evidence in {self.path}", file=sys.stderr, flush=True)
-        sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                   for p in sorted(Path(__file__).parent.glob("*.py"))}
+        sources = current_sources()
         save(self.path / "manifest.json", {
             "run_id": self.path.name, "boot": monitor.boot_id(), "plan": plan,
             "revision": desktop.command("git", "rev-parse", "HEAD"), "source_sha256": sources,
@@ -272,7 +271,7 @@ def _resolve_unverified():
 
 def observe_idle(boot, baseline, advisories):
     """Observe this boot without changing the historical verdict or writing any files."""
-    from . import smoke
+    from . import runner
 
     caps = {}
     journal = monitor.Journal()
@@ -305,8 +304,8 @@ def observe_idle(boot, baseline, advisories):
         host = desktop.sample(faults, warnings, caps)
         if faults or warnings:
             return f"Resource recovery is not clean: {' / '.join(faults + warnings)}"
-        sample = smoke.readings(host)
-        if not smoke.headroom_recovered(baseline, sample):
+        sample = runner.readings(host)
+        if not runner.headroom_recovered(baseline, sample):
             return "RAM or VRAM headroom has not recovered to the recorded baseline tolerance."
         swap_pages = (sample["swap_in_pages"], sample["swap_out_pages"])
         if initial_swap_pages is None:
@@ -342,3 +341,25 @@ def observe_idle(boot, baseline, advisories):
         "swap_used_nonincreasing": True,
         "residual_swap_used_bytes": swap_used,
     }
+
+
+FILES = ("manifest.json", "inventory.json", "workload.json", "server.log", "events.jsonl", "result.json")
+
+
+def worker_hash(path):
+    digest = hashlib.sha256()
+    for name in FILES:
+        digest.update(hashlib.sha256((path / name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def current_sources():
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(__file__).parent.glob("*.py"))}
+
+
+def source_digest(code):
+    return hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest()

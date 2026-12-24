@@ -1,4 +1,4 @@
-"""Independent one-second sampling and read-only fault detection for one cold load."""
+"""Independent one-second sampling and read-only fault detection throughout each worker session."""
 
 import json
 import os

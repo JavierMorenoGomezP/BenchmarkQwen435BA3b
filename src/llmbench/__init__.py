@@ -1,1 +1,1 @@
-"""Local Ollama benchmark."""
+"""Local Qwen benchmark with explicit, bounded experiment selection."""
