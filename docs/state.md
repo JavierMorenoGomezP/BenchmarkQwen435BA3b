@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-24 · Phase 4 complete, Phase 5 ready for manual testing.** [Mega 3](#mega-3-conclusions) completed 597 requests with verified release. A 256K allocation processed up to 222,924 input tokens. The everyday candidate is 64K, 37 layers, Q8_0 KV, MTP two and low effort on the standalone ROCm0 worker. Confirmation on fresh tasks and under normal desktop load remains outstanding.
+**2026-12-24 · Phase 5 Part 1 completed, Part 2 blocked.** [Part 1](#phase-5--part-1-results) finished all 135 requests and verified every release. Neither policy qualified. Xhigh/8K is the stronger application candidate at 64K on the standalone ROCm0 worker. Resident behavior and a general default remain unconfirmed. [Mega 3](#mega-3-conclusions) established a maximum tested allocation of 256K with up to 222,924 input tokens.
 
 ## Progress and next decision
 
@@ -22,7 +22,7 @@
 | 4 · Mega 3 parts 1–3 | Verified 318/318 releases and 190 strict answers. Markdown fences alone accounted for 87 failures. |
 | 4 · Mega 3 parts 3Bis and 4 | Verified 75/75 releases and 60 strict answers. The revised import prompt passed 26/26. The 192K run kept 5.79 GiB free. |
 | 4 · Mega 3 parts 5 and 6 | 42/54 strict at 256K. Low effort exported all 96 records in one request on 3/3 logs. Off passed 0/12 complete jobs. |
-| Next · Phase 5 | [Two parts prepared offline](#phase-5--confirmation-ready). Compare two policies on new tasks, then test a qualifying policy in resident sessions. |
+| 5 · Application confirmation | [Part 1](#phase-5--part-1-results) scored 48/60 low, 57/60 xhigh and 4/15 shuffled exports. No profile qualified for Part 2. |
 
 ## Local evidence
 
@@ -437,16 +437,24 @@ All seven stages including 3Bis took 22 h 28 min 32 s combined. The 597 requests
 
 **Decision.** Close the context sweep. For routine work try a 64K window, inputs around 32K or less when practical, 37 layers, Q8_0 cache, MTP two and low/4K. Compare xhigh/8K for harder tasks. For occasional large inputs use the measured 33-layer Q4_0 cache profile with MTP off and validate every answer. A 256K window is the largest allocation tested. Full occupancy and a reliable accuracy boundary remain unknown. For numbered exports prefer one low/16K call with exact ID and schema checks. These are standalone llama.cpp candidates. No general Ollama service default has been confirmed.
 
-### Phase 5 · Confirmation ready
+### Phase 5 · Part 1 results
 
-The [two-part plan](protocol.md#phase-5--application-and-resident-confirmation) holds the 64K standalone ROCm0 configuration fixed at 37 GPU layers, Q8_0 KV and MTP depth two. No live Phase 5 results yet.
+The owner selected both parts of the [two-part plan](protocol.md#phase-5--application-and-resident-confirmation) at 64K on standalone ROCm0 with 37 GPU layers, Q8_0 KV and MTP depth two. Part 1 batch `phase5-p1-f32cbfb1a8664650b617e4fadd5a04b4` completed in 3 h 57 min 46 s. Summary SHA-256 `2fce280cb50b8c9bcf46f8e8a7725773e5791a054d406287eb9b3d83a6761f36`. Rechecked the predecessor chain, worker hashes, plans, generated prompts, keys, scores and qualification. All 135 requests were cold. The 109 exact answers, 16 completed errors and 10 budget stops include two policies on 60 shared application cases plus 15 independent export jobs.
 
-- Part 1 uses five blocks of 12 fresh application prompts at 8K, 24K and 48K input. Compare low/4K against xhigh/8K on identical user text, plus 15 independent shuffled 96-record exports with low/16K. Require at least 10/12 exact in each block with every regression and API case correct. Prefer the quicker qualifying policy on common correct cases. Judge exports separately at 15/15.
-- Part 2 requires a qualifying profile. Under normal desktop load, repeat ten independent nine-turn scripts in three rounds. Check cache reuse, repeatability, edits, follow-ups, topic changes, latency and resource recovery. Monitor the first worker for at least ten minutes including any idle hold. Review actual measured durations before making any sustained-use claim.
+| Policy | Patch | Regression | State | API | Exact by block out of 12 | 8K / 24K / 48K input out of 20 |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Low/4K | 8/15 | 13/15 | 12/15 | 15/15 | 8, 9, 11, 10, 10 | 16, 17, 15 |
+| Xhigh/8K | 14/15 | 14/15 | 14/15 | 15/15 | 12, 11, 11, 12, 11 | 19, 18, 20 |
 
-Offline verification passed 205 tests. The saved Mega 3 chain verified through Part 6. The combined preview covers 135 cold requests and 270 resident-session requests. Synthetic token counts exercised all prompts with either possible winner. Live template rendering, cache behavior, cooling and duration remain unverified. Estimate about four hours per part from prior request and cooling times, with greater uncertainty for resident turns. Each part has a six-hour limit. No retries or automatic resumes.
+Both solved 45 cases. Median request time on those was 19.03 s low and 24.82 s xhigh. Xhigh alone solved 12 and low alone solved three. Effort and output allowance changed together. Two distinct patch prompts already had the requested fee. Two low replies used `filename` instead of `file` as their only error. Preserve original scores.
 
-**Next action.** Run the [Phase 5 queue](../README.md#phase-5--application-and-resident-confirmation) on the normal desktop with no competing inference. Review the saved results before selecting a default. If neither policy qualifies, inspect Part 1 before further testing.
+**Qualification.** Require 10/12 in every block including all six regression and API cases. Low failed blocks 1 and 2. Xhigh exhausted 8,192 tokens without visible output on request 37 and counted three duplicates instead of two on request 60. The decisive error was request 120 in block 5. At a cutoff of 105 the code used `<=` and the specification required `<`. Xhigh reversed the observed and required results and proposed `<=`. Low made the same kind of error on another example. No winner, so zero of 270 resident requests ran.
+
+**Exports.** Low/16K passed 3/5 at 8K, 1/5 at 24K and 0/5 at 40K. Nine exhausted the budget, seven before visible output. Two completed with 95/96 correct, one missing an ID and one returning a wrong service. The earlier 3/3 ordered logs do not establish reliable shuffled export. Ordering, examples and wording differed. Prefer deterministic extraction for structured logs. Exports had no effect on resident eligibility.
+
+**Resources.** All 135 workers exited zero with verified release. There were no watchdog warnings or blocking faults in 14,128 logged samples. The known boot display advisory and eight nonfatal SVM notices did not stop the run. Free VRAM stayed at or above 3.77 GiB and available RAM at or above 26.68 GiB with no sampled swap growth. Peak CPU, GPU edge, junction and memory temperatures were 68.25, 59, 82 and 74 °C.
+
+**Proposed next action.** Test xhigh/8K with explicit file and JSON keys, current versus required behavior and genuine edits. Use five fresh 12-case blocks with the same pass criteria, stopping at the first disqualifying block. Keep historical scores unchanged. Only consider the resident test after qualification. No new runner or inference in this review.
 
 ### What the installed model uses
 
