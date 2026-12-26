@@ -88,7 +88,7 @@ def recovery(data):
     ram, vram, swap = (last[key] - before[key] for key in fields)
     print(f"Final   Available RAM {ram / 2**20:+.1f} MiB  |  free VRAM {vram / 2**20:+.1f} MiB vs start")
     if swap > 0:
-        print(f"Swap    {swap / 1024:+,.0f} KiB at timeout. Verified release requires zero net growth.")
+        print(f"Swap    {swap / 1024:+,.0f} KiB at timeout. Standard release requires zero net growth.")
 
 
 def preflight(report, path):
@@ -198,5 +198,7 @@ def result(data, path, *, reviewing=True):
         recovery(data)
     if data.get("release") and data["release"] != "not requested":
         print("Release " + clean(data["release"]))
+    if review := data.get("residual_review"):
+        print(f"Swap    {review['growth_bytes'] / 1024:+,.0f} KiB after {review['stable_s']:.0f} s extra idle review")
     if reviewing:
         print(f"Files   {path}")

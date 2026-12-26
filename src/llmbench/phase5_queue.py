@@ -11,8 +11,8 @@ import time
 from uuid import uuid4
 
 from . import (conditions, console, desktop, evidence, llama, metrics, monitor, phase4m3_limits,
-               phase5_tasks, phase5p1_accuracy, phase5p1bis_recheck, phase5p2_resident, phase5p3_sustain,
-               profile, runner)
+               phase5_tasks, phase5p1_accuracy, phase5p1bis_recheck, phase5p2_resident, phase5p2_retry,
+               phase5p3_sustain, profile, runner)
 from .phase5_tasks import BUDGET
 from .phase5p1bis_recheck import BIS
 
@@ -109,6 +109,8 @@ def measure(path, plan, result):
     row = metrics.measure(path, plan, result)
     row.update(run_id=path.name, trial=plan["trial"], number=plan["case_number"],
                release=result["release"], artifacts_sha256=evidence.worker_hash(path))
+    if "residual_review" in result:
+        row["residual_review"] = result["residual_review"]
     saved = evidence.read(path / "workload.json")
     turns = saved.get("turns", [saved])
     answers = result.get("responses") or [result["response"]]
@@ -207,9 +209,12 @@ def paused_worker(path, plan, result):
 def prerequisites(parts):
     """Rebuild the chain from Mega 3 through each complete authorized part."""
     history = evidence.runs()
+    archive = phase5p2_retry.archived_stop(history)
     batches = {}
     sources = evidence.current_sources()
     for path in (evidence.ROOT / "smoke").glob("phase5-*.json"):
+        if archive and path.stem == archive["id"]:
+            continue
         batch = evidence.read(path)
         part = batch["part"]
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -221,6 +226,12 @@ def prerequisites(parts):
         if batch["source_sha256"] != sources and not (reviewed or (part == 1 and digest == REVIEWED_PART1)):
             raise RuntimeError("Unreviewed Phase 5 software or evidence transition")
         batches[part] = batch
+    if 2 in batches:
+        phase5p2_retry.validate_link(batches[2], archive)
+    elif archive:
+        if 3 in batches:
+            raise RuntimeError("Part 3 cannot follow an unfinished Part 2")
+        batches[2] = archive
     before = len(history) - sum(len(b["runs"]) + len(b.get("partial", [])) for b in batches.values())
     if before < 0:
         raise RuntimeError("Incomplete Phase 5 history")
@@ -242,6 +253,8 @@ def prerequisites(parts):
         done = len(batch["runs"])
         paused = batch["status"] == "paused"
         expected = 48 if batch["status"] == "stopped" else len(sequence)
+        if batch is archive:
+            expected = phase5p2_retry.CARRIED
         if (batch["source_batch"] != (previous["id"] if previous else source)
                 or batch["order"] != [asdict(c) for c in sequence]
                 or (not paused and done != expected)
@@ -258,17 +271,19 @@ def prerequisites(parts):
                 raise RuntimeError("Inconsistent Phase 5 pause history")
             trial = sequence[i-1]
             manifest = evidence.read(path / "manifest.json")
-            plan = worker_plan(trial, anchors, i, batch["id"], controls)
+            origin = archive if part == 2 and archive and i <= phase5p2_retry.CARRIED else batch
+            plan = worker_plan(trial, anchors, i, origin["id"], controls)
             saved = dict(manifest["plan"])
             saved.pop("rest_started", None)
             verify = paused_worker if row.get("paused") else measure
-            if (saved != plan or manifest["source_sha256"] != batch["source_sha256"]
+            if (saved != plan or manifest["source_sha256"] != origin["source_sha256"]
                     or path.name != row["run_id"] or verify(path, plan, evidence.read(path/"result.json")) != row):
                 raise RuntimeError("Changed Phase 5 worker or unrelated later activity")
             if not row.get("paused"):
                 anchors.setdefault(trial.anchor, row)
                 i += 1
-        if i != done+1 or (not paused and summarize(part, batch["runs"]) != batch["summary"]):
+        if i != done+1 or (not paused and batch is not archive
+                           and summarize(part, batch["runs"]) != batch["summary"]):
             raise RuntimeError("Changed Phase 5 qualification")
         if paused and part == BIS and any(not phase5p1bis_recheck.block_score(batch["runs"][n:n+12])["passed"]
                                          for n in range(0, done-11, 12)):
@@ -282,6 +297,7 @@ def prerequisites(parts):
 class Control:
     paused: bool = False
     started: bool = False
+    retry: bool = False
 
     def request_pause(self, signum, frame):
         if not self.paused:
@@ -313,11 +329,20 @@ def poweroff():
     return True
 
 
-def run(preflight, parts, *, resume=False, sleep=False):
-    preview(parts)
+def run(preflight, parts, *, resume=False, sleep=False, retry=False):
+    design = preview(parts)
+    if retry:
+        design = phase5p2_retry.preview(design)
+        if resume:
+            raise ValueError("Select either --retry-3 or --resume")
     started = time.monotonic()
     with evidence.locked(review=True):
         controls, source, previous = prerequisites(parts)
+        stopped = previous and previous.get("id") == phase5p2_retry.STOP_ID
+        if retry and not stopped:
+            raise RuntimeError("--retry-3 requires the original reviewed Part 2 stop as the latest batch")
+        if not retry and stopped:
+            raise RuntimeError("Part 2 stopped after worker 3. Use --retry-3 for the reviewed continuation")
         pending = previous and previous.get("status") == "paused"
         if resume:
             if not pending or previous["part"] not in parts:
@@ -327,16 +352,16 @@ def run(preflight, parts, *, resume=False, sleep=False):
             parts = parts[parts.index(previous["part"]):]
         elif pending:
             raise RuntimeError("Phase 5 is paused. Select the paused part and add --resume")
-        design = preview(parts)
-        remaining = design["max_chats"]
-        if pending:
+        remaining = preview(parts)["max_chats"] if pending else design["max_chats"]
+        if pending or retry:
             completed = len(previous["runs"])
-            remaining -= sum(len(row["chats"]) for row in previous["runs"])
+            if pending:
+                remaining -= sum(len(row["chats"]) for row in previous["runs"])
             print(f"Resuming Part {parts[0]} at worker {completed+1}. Keeping {completed} completed workers.")
         print(f"Phase 5  |  {remaining} chats maximum  |  no automatic retries", flush=True)
         if sleep:
             print("Power-off requested after the queue, including failure or pause. Countdown is cancellable.", flush=True)
-        control = Control()
+        control = Control(retry=retry)
         shutdown_ok = True
         original = signal.signal(signal.SIGINT, control.request_pause)
         try:
@@ -357,7 +382,8 @@ def dispatch(preflight, parts, controls, source, previous, started, control):
     rest = None
     for part in parts:
         resuming = previous and previous.get("status") == "paused"
-        winner = previous["policy"] if resuming else require_next(part, previous)
+        retry = control.retry and part == 2
+        winner = previous["policy"] if resuming or retry else require_next(part, previous)
         if part != parts[0]:
             started = time.monotonic()
         deadline = started + LIMITS[part] - conditions.CLEANUP_RESERVE
@@ -371,6 +397,8 @@ def dispatch(preflight, parts, controls, source, previous, started, control):
             batch = dict(id=name, part=part, selected_parts=parts, status="incomplete", policy=winner,
                          source_batch=previous["id"] if previous else source, source_sha256=sources,
                          max_seconds=LIMITS[part], order=[asdict(c) for c in sequence], runs=[])
+            if retry:
+                phase5p2_retry.carry_sessions(batch, previous, boot)
         path = evidence.output_dir("smoke") / (name + ".json")
         evidence.save(path, batch)
         control.started = True

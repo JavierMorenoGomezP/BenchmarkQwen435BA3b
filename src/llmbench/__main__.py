@@ -8,7 +8,8 @@ import signal
 import sys
 
 from . import (commands, console, evidence, pairs, phase0_plan, phase2_repeat, phase3p2_fill, phase3p3_fixed,
-               phase3p4_layers, phase4m1_matrix, phase4m2_mix, phase4m3_limits, phase5_queue, runner)
+               phase3p4_layers, phase4m1_matrix, phase4m2_mix, phase4m3_limits, phase5_queue,
+               phase5p2_retry, runner)
 from .phase0_check import preflight
 from .profile import ALLOCATION_CONTEXTS, CONTEXT, PLACEMENT_CANDIDATES, WORKLOAD_CONTEXTS
 
@@ -43,6 +44,8 @@ def build_parser():
                         help="Continue the reviewed Mega 2 stop at case 235, including deferred rechecks")
     parser.add_argument("--run", action="store_true", help="Authorize the selected Mega 2, Mega 3 or Phase 5 plan")
     parser.add_argument("--resume", action="store_true", help="Resume a manually paused Phase 5 queue")
+    parser.add_argument("--retry-3", action="store_true",
+                        help="Continue the reviewed Phase 5 Part 2 stop from session 3, retaining sessions 1–2")
     parser.add_argument("--sleep", action="store_true",
                         help="Power off 120 seconds after a live Phase 5 queue ends, including failure or pause")
     parser.add_argument("--part", type=lambda s: s.lower() if s.lower() in (phase4m3_limits.BIS, phase5_queue.BIS) else int(s),
@@ -68,16 +71,20 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     commands.select(parser, args, CONTEXT)
+    if args.retry_3 and (args.action != "phase5" or args.resume):
+        parser.error("--retry-3 applies only to Phase 5 Part 2 and cannot be combined with --resume")
     if (args.resume or args.sleep) and (args.action != "phase5" or not args.run):
         parser.error("--resume and --sleep require Phase 5 parts and --run")
     if args.parts and args.action not in ("mega3", "phase5"):
         parser.error("Part selection applies only to Phase 4 Mega 3 or Phase 5")
     if args.action in ("mega3", "phase5"):
         if any(value is not None and value is not False for key, value in vars(args).items()
-               if key not in ("action", "run", "parts", "resume", "sleep")):
+               if key not in ("action", "run", "parts", "resume", "sleep", "retry_3")):
             parser.error(f"{args.action} accepts only selected parts and --run")
         try:
             design = (phase5_queue if args.action == "phase5" else phase4m3_limits).preview(args.parts)
+            if args.retry_3:
+                design = phase5p2_retry.preview(design)
         except ValueError as error:
             parser.error(str(error))
         if not args.run:
@@ -199,7 +206,7 @@ def execute(parser, args, weights):
         signal.alarm(720 if args.engine == "llama.cpp" else 420)
         try:
             if args.action == "phase5":
-                return phase5_queue.run(preflight, args.parts, resume=args.resume, sleep=args.sleep)
+                return phase5_queue.run(preflight, args.parts, resume=args.resume, sleep=args.sleep, retry=args.retry_3)
             if args.action == "mega3":
                 return phase4m3_limits.run(preflight, args.parts)
             if args.action == "mega2":

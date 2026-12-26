@@ -196,49 +196,6 @@ def continuation():
     return previous, source, history[-1]
 
 
-def check_shutdown(path, boot):
-    """Verify the end of the reviewed boot, including the gap after telemetry stopped."""
-    old = evidence.read(path / "manifest.json")["boot"]
-    if old == boot:
-        raise RuntimeError("Expected a new boot following the reviewed shutdown")
-    events = [json.loads(line) for line in (path / "events.jsonl").read_text().splitlines()]
-    workers = [e for e in events if e["event"] in ("worker_started", "worker_exited")]
-    if (len(workers) != 2 or workers[0]["event"] != "worker_started" or workers[1]["event"] != "worker_exited"
-            or workers[0]["pid"] != workers[1]["pid"] or workers[1]["returncode"] != 0):
-        raise RuntimeError("Missing clean exit for the reviewed worker")
-    tail = subprocess.run(["journalctl", "--no-pager", "-q", "-b", old, "--since",
-                           f"@{int(events[-1]['epoch_s'])}", "-o", "json",
-                           "--output-fields=MESSAGE,_SYSTEMD_UNIT,_TRANSPORT,_COMM,PRIORITY"],
-                          capture_output=True, text=True, timeout=10)
-    poweroff = False
-    for line in tail.stdout.splitlines():
-        event = json.loads(line)
-        message = str(event.get("MESSAGE", ""))
-        if (event["_BOOT_ID"] != old or monitor.FAULT.search(message)
-                or int(event.get("PRIORITY", 7)) <= 2):
-            raise RuntimeError("Fault or boot mismatch in shutdown journal")
-        if event.get("_COMM") == "systemd" and message.startswith("Reached target poweroff.target "):
-            poweroff = True
-    if tail.returncode or tail.stderr.strip() or not poweroff:
-        raise RuntimeError("Could not verify the previous clean poweroff")
-
-
-def restart_review(path, boot):
-    check_shutdown(path, boot)
-    blockers, advisories = [], []
-    monitor.screen_journal(blockers, advisories)
-    if blockers:
-        raise RuntimeError(" / ".join(blockers))
-    print("Checking 60 seconds of idle resources on the new boot. No model loaded.", flush=True)
-    baseline = evidence.read(path / "result.json")["baseline"]
-    observation = evidence.observe_idle(boot, baseline, advisories)
-    if isinstance(observation, str):
-        raise RuntimeError(observation)
-    if observation["residual_swap_used_bytes"] > baseline["swap_used_bytes"]:
-        raise RuntimeError("Swap remains above the original baseline")
-    return dict(observation, boot=boot, previous_poweroff_verified=True, previous_worker=path.name)
-
-
 def summary(rows):
     primary = [r for r in rows if r["status"] == "scored" and not r["retry"] and r["spec"][-1] == "base"]
     def stats(group):
@@ -287,7 +244,7 @@ def run(preflight, *, short, retry, resume=False):
                 print(f"Waiting {delay:.0f} s before the first boot journal screen.", flush=True)
                 time.sleep(delay)
             if resume:
-                batch["restart_review"] = restart_review(failed_path, boot)
+                batch["restart_review"] = evidence.restart_review(failed_path, boot)
                 evidence.save(path, batch)
             # Keep original job numbers, including across this separate invocation.
             offset = batch["completed_cases"]

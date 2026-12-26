@@ -1,6 +1,6 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-24 · Phase 5 Part 1Bis reviewed.** [Part 1Bis](#phase-5--part-1bis-results) stopped after block 4 with 45/48 exact and all releases verified. Xhigh/8K remains unqualified for unattended accuracy. A shorter resident diagnostic is ready for manual testing. [Mega 3](#mega-3-conclusions) established a maximum tested allocation of 256K with up to 222,924 input tokens.
+**2026-12-26 · [Phase 5 Part 2 retry prepared](#phase-5--part-2-recovery-timeout).** Sessions 1 and 2 passed. Session 3 stopped at release after nine exact answers. Use the [reviewed continuation](../README.md#phase-5--application-and-resident-confirmation) for sessions 3–12 and Part 3. Xhigh remains unqualified for unattended accuracy.
 
 The [command guide](../README.md#command-guide) maps the historical runs to the phase and part names. The current [Phase 5 queue](../README.md#phase-5--application-and-resident-confirmation) starts with `phase5p2_resident` and can include `phase5p3_sustain`. The refactored runner verified the saved chain through Part 1Bis and selected xhigh. The accuracy decision remains unchanged. All 217 offline tests passed. Compared with 26 earlier previews, only the Phase 3 Part 6 label changed in two descriptions. No inference or power-off was performed during this refactor.
 
@@ -26,6 +26,7 @@ The [command guide](../README.md#command-guide) maps the historical runs to the 
 | 4 · Mega 3 parts 5 and 6 | 42/54 strict at 256K. Low effort exported all 96 records in one request on 3/3 logs. Off passed 0/12 complete jobs. |
 | 5 · Application confirmation | [Part 1](#phase-5--part-1-results) scored 48/60 low, 57/60 xhigh and 4/15 shuffled exports. No profile qualified for Part 2. |
 | 5 · Part 1Bis | Xhigh missed one mandatory boundary case and two state cases. Retain the failed qualification and measure resident performance separately. |
+| 5 · Part 2 | 27 exact answers, 18 from sessions with verified release. Session 3 stopped on residual swap. Part 3 has not started. |
 
 ## Local evidence
 
@@ -471,9 +472,17 @@ Patch and API each scored 12/12, regression 11/12 and state 10/12. At request 42
 
 All 48 releases verified, with zero watchdog warnings or blocking faults in 3,266 samples. Minimum free VRAM was 3.81 GiB and available RAM 26.16 GiB with no sampled swap growth. Peak CPU, GPU edge, junction and memory temperatures were 67.1, 58, 82 and 70 °C. Keep the 64K standalone ROCm0 worker, 37 layers, Q8_0 KV, MTP depth two and xhigh/8K for diagnostics. Keep independent validation of boundary logic and state calculations.
 
-**Next action.** Run [Part 2](../README.md#phase-5--application-and-resident-confirmation) once on the normal desktop. Test one nine-turn session per task and input size, 108 calls in about two hours. Part 3 remains optional for a continuously loaded service. Its 18 calls span at least 45 minutes on a single worker. Neither phase qualifies a default. No further cold retest is planned.
+**Original plan.** Run [Part 2](../README.md#phase-5--application-and-resident-confirmation) once on the normal desktop. Test one nine-turn session per task and input size, 108 calls in about two hours. Part 3 remains optional for a continuously loaded service. Its 18 calls span at least 45 minutes on a single worker. Neither phase qualifies a default. No further cold retest is planned.
 
 The revised runner revalidated the stopped archive. All 213 offline tests passed. A mock interruption in Part 3 preserved all 108 Part 2 answers and restarted only the continuous session. Manual pause, explicit resume, evidence integrity and optional shutdown are described in the [protocol](protocol.md#phase-5--application-and-resident-confirmation). No live resident requests or power-off attempts were made during implementation.
+
+### Phase 5 · Part 2 recovery timeout
+
+On 24 December the owner selected Parts 2 and 3. Batch `phase5-p2-0b7b4207ce6d495cbf07cd26301add1c` stopped after 1,555.48 s. The first two worker hashes and reconstructed rows matched. The answers scored 9/9 each for patch at 8K, state at 24K and regression at 48K in the 64K window. Only 18 answers belong to sessions with verified release.
+
+Worker `smoke-20261224T164250.460750Z-b568bbe1` exited with code 0 at 17:49:47 CET. All 45 post-exit samples showed an empty model list, free VRAM exactly at baseline and available RAM within 41 MiB of baseline. System swap increased from 496 to 2,756 KiB during inference and remained 2,260 KiB above baseline throughout recovery. No further swap-in or swap-out occurred during those 45 samples. The exact no-growth rule alone prevented release verification. The counters cannot attribute the swap to a process. Across the three workers, minimum available RAM was 23.92 GiB and free VRAM 3.80 GiB. No watchdog warnings or faults were logged.
+
+The summary was saved at 17:50:33 CET. Ubuntu logged an orderly power-off at 17:52:33 CET. The reviewed retry verifies the stopped archive and shutdown, preserves the two valid sessions and records any successor separately. The [protocol](protocol.md#phase-5--application-and-resident-confirmation) defines the extra resident swap check and post-reboot idle requirements. No new inference or power-off was requested during implementation.
 
 ### What the installed model uses
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -267,6 +268,49 @@ def _resolve_unverified():
         method="post-failure stable-idle review; not a passing inference or verified full release")
     save(result_path, result)
     return f"Marked {path.name} reviewed-idle; inference remains failed and residual swap is recorded."
+
+
+def check_shutdown(path, boot):
+    """Verify the end of the reviewed boot, including the gap after telemetry stopped."""
+    old = read(path / "manifest.json")["boot"]
+    if old == boot:
+        raise RuntimeError("Expected a new boot following the reviewed shutdown")
+    events = [json.loads(line) for line in (path / "events.jsonl").read_text().splitlines()]
+    workers = [e for e in events if e["event"] in ("worker_started", "worker_exited")]
+    if (len(workers) != 2 or workers[0]["event"] != "worker_started" or workers[1]["event"] != "worker_exited"
+            or workers[0]["pid"] != workers[1]["pid"] or workers[1]["returncode"] != 0):
+        raise RuntimeError("Missing clean exit for the reviewed worker")
+    tail = subprocess.run(["journalctl", "--no-pager", "-q", "-b", old, "--since",
+                           f"@{int(events[-1]['epoch_s'])}", "-o", "json",
+                           "--output-fields=MESSAGE,_SYSTEMD_UNIT,_TRANSPORT,_COMM,PRIORITY"],
+                          capture_output=True, text=True, timeout=10)
+    poweroff = False
+    for line in tail.stdout.splitlines():
+        event = json.loads(line)
+        message = str(event.get("MESSAGE", ""))
+        if (event["_BOOT_ID"] != old or monitor.FAULT.search(message)
+                or int(event.get("PRIORITY", 7)) <= 2):
+            raise RuntimeError("Fault or boot mismatch in shutdown journal")
+        if event.get("_COMM") == "systemd" and message.startswith("Reached target poweroff.target "):
+            poweroff = True
+    if tail.returncode or tail.stderr.strip() or not poweroff:
+        raise RuntimeError("Could not verify the previous clean poweroff")
+
+
+def restart_review(path, boot):
+    check_shutdown(path, boot)
+    blockers, advisories = [], []
+    monitor.screen_journal(blockers, advisories)
+    if blockers:
+        raise RuntimeError(" / ".join(blockers))
+    print("Checking 60 seconds of idle resources on the new boot. No model loaded.", flush=True)
+    baseline = read(path / "result.json")["baseline"]
+    observation = observe_idle(boot, baseline, advisories)
+    if isinstance(observation, str):
+        raise RuntimeError(observation)
+    if observation["residual_swap_used_bytes"] > baseline["swap_used_bytes"]:
+        raise RuntimeError("Swap remains above the original baseline")
+    return dict(observation, boot=boot, previous_poweroff_verified=True, previous_worker=path.name)
 
 
 def observe_idle(boot, baseline, advisories):

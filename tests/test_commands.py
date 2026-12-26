@@ -43,10 +43,10 @@ class Commands(unittest.TestCase):
     def test_only_the_requested_workers_receive_sleep(self):
         with patch.object(phase5_queue, "run", return_value=0) as run:
             self.assertEqual(main(["phase5p2_resident", "phase5p3_sustain", "--run", "--sleep"]), 0)
-            run.assert_called_once_with(preflight, [2, 3], resume=False, sleep=True)
+            run.assert_called_once_with(preflight, [2, 3], resume=False, sleep=True, retry=False)
             run.reset_mock()
             self.assertEqual(main(["phase5p2_resident", "--resume", "--run"]), 0)
-            run.assert_called_once_with(preflight, [2], resume=True, sleep=False)
+            run.assert_called_once_with(preflight, [2], resume=True, sleep=False, retry=False)
 
     def test_reject_ambiguous_or_unauthorized_requests(self):
         with redirect_stderr(io.StringIO()), patch("llmbench.__main__.execute") as execute:

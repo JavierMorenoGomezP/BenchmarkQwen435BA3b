@@ -274,11 +274,49 @@ def request(plan, record, result, watcher, server=None):
         raise TimeoutError("Request deadline exceeded")
 
 
-def verify_release(record, result, watcher):
+RESIDENT_SWAP_LIMIT = 16 * 1024**2
+
+
+def stable_swap(sample, reference):
+    """Keep the cap absolute so repeated workers cannot accumulate an allowance."""
+    return (0 <= sample["swap_used_bytes"] <= reference["swap_used_bytes"] < RESIDENT_SWAP_LIMIT
+            and sample["swap_in_pages"] == reference["swap_in_pages"]
+            and sample["swap_out_pages"] == reference["swap_out_pages"]
+            and sample["psi_full_avg10_pct"] == 0)
+
+
+def verify_residual(record, result, watcher, ended):
+    """Extra idle observation only after an otherwise clean resident worker exit."""
+    last = result["last"]
+    start = time.monotonic()
+    print("Release  Small residual swap. Checking 60 more seconds of idle memory.", flush=True)
+    record.event("residual_review_started", swap_used_bytes=last["swap_used_bytes"])
+    while time.monotonic() < start + evidence.RESOLUTION_SECONDS + 4:
+        packet = watcher.next(record)
+        if packet is None:
+            continue
+        sample = observe(result, packet)
+        if (packet["model"] or packet["warnings"] or not headroom_recovered(result["baseline"], sample)
+                or not stable_swap(sample, last)):
+            raise RuntimeError("Idle memory or paging changed during residual swap review")
+        last = sample
+        elapsed = packet["monotonic"] - start
+        if elapsed >= evidence.RESOLUTION_SECONDS:
+            review = dict(stable_s=elapsed, swap_used_bytes=sample["swap_used_bytes"],
+                          growth_bytes=sample["swap_used_bytes"] - result["baseline"]["swap_used_bytes"],
+                          swap_in_pages=sample["swap_in_pages"], swap_out_pages=sample["swap_out_pages"])
+            record.event("residual_review_verified", **review)
+            result.update(residual_review=review, release="verified", recovery_s=time.monotonic() - ended)
+            return
+    raise TimeoutError("Incomplete residual swap review")
+
+
+def verify_release(record, result, watcher, *, resident=False):
     print("Checking release and memory recovery.", file=sys.stderr, flush=True)
     ended = time.monotonic()
     clean_since = None
     empty_seen = False
+    previous_idle = None
     while time.monotonic() < ended + RELEASE_SECONDS:
         packet = watcher.next(record)
         if packet is None:
@@ -287,12 +325,18 @@ def verify_release(record, result, watcher):
         if packet["monotonic"] < ended:
             continue
         if packet["model"]:
+            resident = False
             if empty_seen:
                 raise RuntimeError("Model reappeared during cleanup")
             continue
         empty_seen = True
         if not result["load_observed"]:
             raise RuntimeError("Never verified running model placement")
+        if resident:
+            if (packet["warnings"] or not headroom_recovered(result["baseline"], sample)
+                    or not stable_swap(sample, previous_idle or sample)):
+                resident = False
+            previous_idle = sample
         if not recovered(result["baseline"], sample) or any(
                 w.endswith(" warning") for w in packet["warnings"]):
             clean_since = None
@@ -303,6 +347,8 @@ def verify_release(record, result, watcher):
             result["release"] = "verified"
             result["recovery_s"] = time.monotonic() - ended
             return
+    if (resident and previous_idle and previous_idle["swap_used_bytes"] > result["baseline"]["swap_used_bytes"]):
+        return verify_residual(record, result, watcher, ended)
     raise TimeoutError("Release or memory recovery unverified")
 
 
@@ -458,7 +504,8 @@ def standalone(plan, record, result, watcher):
         server.stop()
     if server.process.returncode not in (0, -15):
         raise RuntimeError("Unexpected worker exit")
-    verify_release(record, result, watcher)
+    resident = plan.get("phase5") in (2, 3) and server.process.returncode == 0
+    verify_release(record, result, watcher, resident=resident)
 
 
 def cool_enough(sample, limits):
@@ -492,6 +539,7 @@ def thermal_wait(record, result, watcher, *, server=None, started=None):
             raise RuntimeError("Cannot rest before verified release")
         result["cooldown"] = idle
     record.event("thermal_wait", phase=phase, monotonic=start)
+    residual = result.get("residual_review") if phase == "release" else None
     index = 0
     if started is not None:
         # A rebound during the next preflight does not create another two-minute rest.
@@ -505,6 +553,11 @@ def thermal_wait(record, result, watcher, *, server=None, started=None):
         if server:
             server.check()
         sample = observe(idle, packet)
+        if residual:
+            if (not stable_swap(sample, residual) or not headroom_recovered(result["baseline"], sample)
+                    or packet["warnings"] or packet["model"]):
+                raise RuntimeError("Lost verified idle state after residual swap review")
+            residual = sample
         below = cool_enough(sample, limits)
         elapsed = packet["monotonic"] - start
         if elapsed < COOL_CHECKS[index]:
@@ -516,7 +569,7 @@ def thermal_wait(record, result, watcher, *, server=None, started=None):
         peak = sample[hottest]
         temperature = f"hottest {peak:g}°C"
         waited = packet["monotonic"] - entered
-        memory_ok = server is not None or recovered(result["baseline"], sample)
+        memory_ok = server is not None or residual is not None or recovered(result["baseline"], sample)
         record.event("thermal_check", phase=phase, elapsed_s=elapsed, wait_s=waited,
                      sensor=hottest, peak_c=peak, memory_ok=memory_ok)
         if final and peak > 70:
