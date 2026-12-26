@@ -1,22 +1,22 @@
 """Synthetic fixtures only. No server, model files or live endpoint required."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
+from pathlib import Path
 import struct
 import subprocess
 import tempfile
 import time
-import unittest
-from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
 from types import SimpleNamespace
+import unittest
 from unittest.mock import Mock, patch
 
-from llmbench import chat, desktop, evidence, llama, monitor, profile, smoke, workload
+from llmbench import (chat, desktop, evidence, llama, monitor, phase2_repeat, phase3p2_fill, profile,
+                      runner, workload)
 from llmbench.__main__ import main, preflight
-from test_smoke import inventory, packet
-
+from test_phase1_load import inventory, packet
 
 LOG = """add: tensor per_layer_token_embd.weight (size = 9999 MiB) lazy read enabled
 load_tensors: offloaded 35/42 layers to GPU
@@ -271,9 +271,9 @@ class Standalone(unittest.TestCase):
         chat.receive_llama(stream(delta={"reasoning_content": "secret"}), plan, stats, time.monotonic())
         self.assertNotIn("secret", json.dumps(stats))
         with self.assertRaisesRegex(RuntimeError, "Reasoning"):
-            smoke.check_answer(stats)
+            runner.check_answer(stats)
 
-    def test_repeat_is_offline_until_authorized_and_requires_verified_pass(self):
+    def test_phase2_repeat_is_offline_until_authorized_and_requires_verified_pass(self):
         args = ["repeat", "--engine", "llama.cpp"]
         with patch("llmbench.__main__.preflight") as inspect, redirect_stderr(io.StringIO()):
             self.assertEqual(main(args), 0)
@@ -288,7 +288,7 @@ class Standalone(unittest.TestCase):
                     main(invalid)
             inspect.assert_not_called()
 
-    def test_allocation_preview_changes_only_context(self):
+    def test_phase3p1_alloc_preview_changes_only_context(self):
         with patch("llmbench.__main__.preflight") as inspect, redirect_stderr(io.StringIO()):
             for size in (8192, 16384, 32768, 65536, 98304, 131072):
                 with self.subTest(size=size), redirect_stdout(io.StringIO()) as output:
@@ -338,12 +338,12 @@ class Standalone(unittest.TestCase):
              patch.object(monitor.time, "monotonic", return_value=1318), \
              patch("subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(row), stderr="")), \
              patch.object(llama.ollama, "inventory", return_value=model), \
-             patch.object(llama, "inventory") as scan, patch.object(smoke, "Watchdog") as watcher, \
+             patch.object(llama, "inventory") as scan, patch.object(runner, "Watchdog") as watcher, \
              patch.object(llama, "Server") as server:
             report = preflight("llama.cpp", context=16384)
             self.assertIn("8.259s since boot", report["inventory_blockers"][0])
             self.assertIn("skipped", report["llama.cpp"])
-            self.assertEqual(smoke.run(lambda: report, "llama.cpp"), 1)
+            self.assertEqual(runner.run(lambda: report, "llama.cpp"), 1)
             scan.assert_not_called()
             watcher.assert_not_called()
             server.assert_not_called()
@@ -364,16 +364,16 @@ class Standalone(unittest.TestCase):
         watcher.next.return_value = packet(200)
         report = {"journal_advisories": [{"advisory": "display", "monotonic": 7.757}]}
         result = {"engine": "llama.cpp", "diagnostics": [], "samples": 0, "min": {}, "max": {}}
-        with patch.object(smoke, "standalone") as launch, patch.object(llama, "verify_files"):
+        with patch.object(runner, "standalone") as launch, patch.object(llama, "verify_files"):
             with self.assertRaisesRegex(RuntimeError, "disagree"):
-                smoke.supervise({"engine": "llama.cpp"}, Mock(), result, watcher, report)
+                runner.supervise({"engine": "llama.cpp"}, Mock(), result, watcher, report)
             launch.assert_not_called()
             watcher.next.return_value["events"] = report["journal_advisories"]
             report["llama.cpp"] = {}
-            smoke.supervise({"engine": "llama.cpp"}, Mock(), result, watcher, report)
+            runner.supervise({"engine": "llama.cpp"}, Mock(), result, watcher, report)
             launch.assert_called_once()
 
-    def test_allocation_slot_and_budget(self):
+    def test_phase3p1_alloc_slot_and_budget(self):
         server = llama.Server(SimpleNamespace(path=self.root), profile.llama_preview(context=8192))
         server.process = Mock()
         server.process.poll.return_value = None
@@ -458,9 +458,8 @@ class Standalone(unittest.TestCase):
                           "rss_bytes": 2048, "gpu_busy_pct": 45}), \
              patch.object(desktop, "command", return_value="fixture"), \
              patch("llmbench.__main__.preflight", return_value=report), \
-             patch.object(smoke, "llama_preview", side_effect=lambda weights, **kw:
-                          profile.llama_preview(weights, **kw) if kw else plan), \
-             patch.object(smoke, "Watchdog") as watchdog, \
+             patch("llmbench.phase1_load.plan", return_value=plan), \
+             patch.object(runner, "Watchdog") as watchdog, \
              patch.object(llama.Server, "idle", return_value=True), \
              patch.object(llama, "LocalConnection") as conn, \
              patch("subprocess.Popen", side_effect=launch) as popen:
@@ -474,7 +473,7 @@ class Standalone(unittest.TestCase):
                     "response": {"correct": True},
                 })
             if long_input:
-                proposal = profile.workload_preview(context)
+                proposal = phase3p2_fill.preview(context)
                 target = proposal["target_prompt_tokens"]
                 prompt, expected, _ = workload.fixture(proposal, target // 32)
                 if failure == "wrong":
@@ -502,7 +501,7 @@ class Standalone(unittest.TestCase):
                 if context:
                     args.extend(["--context", str(context)])
                 if context and seed_history:
-                    previous_plan = dict(profile.repeat_preview(), offline=False, prior_smoke=previous.path.name)
+                    previous_plan = dict(phase2_repeat.preview(), offline=False, prior_smoke=previous.path.name)
                     prior = evidence.Record(previous_plan)
                     evidence.save(prior.path / "result.json", {
                         "status": "passed", "release": "verified", "load_observed": True,
@@ -530,7 +529,7 @@ class Standalone(unittest.TestCase):
         path = evidence.runs()[-1]
         return json.loads((path / "result.json").read_text())
 
-    def test_workload_sequence_uses_distinct_prerequisites_and_one_chat(self):
+    def test_phase3p2_fill_sequence_uses_distinct_prerequisites_and_one_chat(self):
         self.simulate(context=8192)
         anchor = self.simulate(context=16384)
         previous = None
@@ -548,7 +547,7 @@ class Standalone(unittest.TestCase):
             previous = result["run_id"]
         self.assertIn("12/12 records correct", self.output.getvalue())
 
-    def test_workload_cannot_skip_or_scale_after_bad_retrieval_or_count(self):
+    def test_phase3p2_fill_cannot_skip_or_scale_after_bad_retrieval_or_count(self):
         self.simulate(context=8192)
         args = ["workload", "--engine", "llama.cpp", "--run-once", "--context"]
         with patch.object(profile, "MODEL_STORE", self.root), patch("llmbench.__main__.preflight") as inspect:
@@ -570,19 +569,19 @@ class Standalone(unittest.TestCase):
                     main(["smoke", *args[1:], "32768"])
                 inspect.assert_not_called()
 
-    def test_allocation_one_request_and_release(self):
+    def test_phase3p1_alloc_one_request_and_release(self):
         result = self.simulate(context=8192)
         self.assertEqual(result["release"], "verified")
         self.assertEqual(result["model"]["context"], 8192)
         self.assertEqual(result["model"]["kv_buffers_mib"], {"ROCm0": [76.5], "CPU": [8.5]})
         self.assertEqual(result["prior_repeat"], evidence.runs()[-2].name)
 
-    def test_allocation_wrong_log_stops_before_chat(self):
+    def test_phase3p1_alloc_wrong_log_stops_before_chat(self):
         result = self.simulate("slot", context=8192)
         self.assertIn("Worker log", result["reason"])
         self.assertEqual(result["release"], "unverified")
 
-    def test_manual_allocation_sequence_one_call_at_a_time(self):
+    def test_phase3p1_manual_sequence_one_call_at_a_time(self):
         result = self.simulate(context=8192)
         for size in (16384, 32768, 65536, 98304, 131072):
             with self.subTest(size=size):
@@ -593,7 +592,7 @@ class Standalone(unittest.TestCase):
                 self.assertEqual(result["model"]["context"], size)
                 self.assertEqual(result["release"], "verified")
 
-    def test_no_skip_or_scaling_after_failure_or_mismatched_evidence(self):
+    def test_phase3p1_no_skip_or_scaling_after_failure_or_mismatched_evidence(self):
         result = self.simulate(context=8192)
         args = ["smoke", "--engine", "llama.cpp", "--run-once", "--context"]
         with patch.object(profile, "MODEL_STORE", self.root), redirect_stderr(io.StringIO()), \
@@ -608,7 +607,7 @@ class Standalone(unittest.TestCase):
                     main([*args, "16384"])
             inspect.assert_not_called()
 
-    def test_repeat_stops_before_next_call_on_error(self):
+    def test_phase2_repeat_stops_before_next_call_on_error(self):
         for fault in ("wrong", "partial", "between"):
             with self.subTest(fault=fault), patch.object(evidence, "ROOT", self.root / fault):
                 result = self.simulate(fault, repeat=True)
@@ -616,7 +615,7 @@ class Standalone(unittest.TestCase):
                 self.assertEqual(result["release"], "verified" if fault == "wrong" else "unverified")
                 self.assertTrue(result["responses"][0]["correct"])
 
-    def test_repeat_one_worker_three_individually_scored_calls(self):
+    def test_phase2_repeat_one_worker_three_individually_scored_calls(self):
         result = self.simulate(repeat=True)
         self.assertEqual(result["release"], "verified")
         self.assertEqual([r["answer"] for r in result["responses"]], ["42", "42", "63"])

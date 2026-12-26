@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from . import desktop, monitor, ollama
-from .profile import CONTEXT, RUNTIME, SERVER, VULKAN_FILES
+from .profile import CONTEXT, RESIDENT_BUILD, RESIDENT_RUNTIME, RUNTIME, SERVER, VULKAN_FILES
 
 LIB = Path(SERVER).parent
 HIP = LIB / "rocm_v7_2"
@@ -38,6 +38,12 @@ def environment(device):
 
 
 def runtime_hashes(plan):
+    if "runtime_build" in plan:
+        if (plan["runtime_build"] != RESIDENT_BUILD or plan["weights"] != "installed"
+                or plan.get("backend_test") or plan.get("device", "ROCm0") != "ROCm0"
+                or plan.get("context") != 65536):
+            raise ValueError("Unsupported runtime selection")
+        return RESIDENT_RUNTIME
     if plan.get("backend_test"):
         return {**RUNTIME, **{Path(p).name: digest for p, digest in VULKAN_FILES.items()}}
     return RUNTIME
@@ -138,14 +144,20 @@ def inventory(blockers, plan, *, verified=None):
                 raise ValueError("Vulkan loader changed")
         for path in paths:
             info["runtime_sha256"][path.name] = fingerprint(path, info)
-        if info["runtime_sha256"] != runtime_hashes(plan):
-            raise ValueError("Installed llama.cpp or GPU runtime changed. Review before running")
+        expected = runtime_hashes(plan)
+        if info["runtime_sha256"] != expected:
+            changed = sorted(k for k in expected if info["runtime_sha256"].get(k) != expected[k])
+            blockers.append("Unreviewed runtime files: " + ", ".join(changed))
+            return info
         if plan.get("backend_test"):
             info["devices"] = {name: discover(name) for name in ("ROCm0", "Vulkan0")}
             info["requested_device"] = plan["device"]
             info.update(info["devices"][plan["device"]])
         else:
             info.update(discover("ROCm0"))
+            if "runtime_build" in plan and f"commit {RESIDENT_BUILD})" not in info["version"]:
+                blockers.append("Unexpected llama.cpp build for the reviewed resident runtime")
+                return info
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         blockers.append(f"llama.cpp discovery failed: {error}")
         if plan.get("backend_test"):

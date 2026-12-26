@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from . import applications, ollama, quality, workload
+from . import ollama, phase4_score, phase5_tasks, workload
 from .profile import CONTEXT, DIGEST, MODEL, OUTPUT, REQUEST_SECONDS
 
 
@@ -135,7 +135,7 @@ def receive_llama(response, plan, stats, start):
                         stats["unverified_reasoning"] = True
                     else:
                         stats["answer"] = visible
-                    scorer = applications if plan.get("phase5") else quality
+                    scorer = phase5_tasks if plan.get("phase5") else phase4_score
                     stats.update(scorer.score(stats["answer"], plan["expected"]))
                     details = usage.get("completion_tokens_details") or {}
                     count = details.get("reasoning_tokens")

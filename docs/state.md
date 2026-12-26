@@ -1,6 +1,8 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-24 · Phase 5 Part 1Bis reviewed.** [Part 1Bis](#phase-5--part-1bis-results) stopped after block 4 with 45/48 exact and all releases verified. Xhigh/8K remains unqualified for unattended accuracy. A shorter resident diagnostic is ready for manual testing. [Mega 3](#mega-3-conclusions) established a maximum tested allocation of 256K with up to 222,924 input tokens.
+**26 December 2026 · Campaign paused after [session 9](#phase-5--final-resident-results).** No profile qualified for unattended correctness. Keep the [64K xhigh candidate](../configs/qwen4.toml) for supervised programming. The session 3 retry has already run. Do not restart the old queue. No new hardware campaign is planned.
+
+See the [application guide](../Qwen4-AI-Context.md), [terminal guide](../Qwen4-Human-Context.md), [WhatsApp design](../Qwen4-WA.md) and local report `.local/handoff/Qwen4Report.pdf`. The [command guide](../README.md#command-guide) maps the recorded experiments to phase names.
 
 ## Progress and next decision
 
@@ -24,6 +26,7 @@
 | 4 · Mega 3 parts 5 and 6 | 42/54 strict at 256K. Low effort exported all 96 records in one request on 3/3 logs. Off passed 0/12 complete jobs. |
 | 5 · Application confirmation | [Part 1](#phase-5--part-1-results) scored 48/60 low, 57/60 xhigh and 4/15 shuffled exports. No profile qualified for Part 2. |
 | 5 · Part 1Bis | Xhigh missed one mandatory boundary case and two state cases. Retain the failed qualification and measure resident performance separately. |
+| 5 · Part 2 | 8/12 sessions passed recovery. Session 9 answered correctly but recovery timed out. Part 3 did not run. |
 
 ## Local evidence
 
@@ -31,7 +34,7 @@ Standalone inventory reports are in `.local/preflight/preflight-<id>.json`. Smok
 
 ## Phase 3 · Long-input pilot
 
-The [incident handoff workload](protocol.md#long-input-workload) supports 16K, 32K, 64K, 96K and 128K windows. Target 75% of each slot within one percentage point, then request one ordered JSON array for 12 incidents distributed throughout the input. Require exact answers and matching rendered, reported and evaluated token counts. Keep 1,024 output tokens available and a further 512-token margin. The installed model, 35 GPU layers, q8_0 KV, hardware thresholds and recovery rules are unchanged. Each invocation verifies the files once and uses one fresh worker.
+The [incident handoff workload](protocol.md#phase-3-part-2--long-input-workload) supports 16K, 32K, 64K, 96K and 128K windows. Target 75% of each slot within one percentage point, then request one ordered JSON array for 12 incidents distributed throughout the input. Require exact answers and matching rendered, reported and evaluated token counts. Keep 1,024 output tokens available and a further 512-token margin. The installed model, 35 GPU layers, q8_0 KV, hardware thresholds and recovery rules are unchanged. Each invocation verifies the files once and uses one fresh worker.
 
 The CLI reports preflight separately and records extra worker RAM, disk and GPU observations about every quarter second while loading and chatting. The full request and key are saved in `workload.json` in the run directory. The template count agreed with the live request. All 76 offline tests passed before the pilot.
 
@@ -53,7 +56,7 @@ The [five owner runs](evidence.csv) share the same source hashes, pinned install
 
 ### Fixed-input comparison results
 
-Owner batch `compare-bd8ecdd6c9d24c6f88ca0309c79cc2a4` ran in descending order in 203.88 s from creation to last sample. All [five manifests](evidence.csv) match the local source hashes at review (base `5e54465` plus comparison changes). Each fresh worker used the [same settings](protocol.md#fixed-input-comparison), the exact regenerated 368-incident fixture, 12,292 evaluated tokens and zero cache reuse. Each produced the same 358-token answer as the 16K pilot, 12/12 correct in order with thinking off. All five exited with code zero and verified recovery in 3.27–4.02 s.
+Owner batch `compare-bd8ecdd6c9d24c6f88ca0309c79cc2a4` ran in descending order in 203.88 s from creation to last sample. All [five manifests](evidence.csv) match the local source hashes at review (base `5e54465` plus comparison changes). Each fresh worker used the [same settings](protocol.md#phase-3-part-3--fixed-input-comparison), the exact regenerated 368-incident fixture, 12,292 evaluated tokens and zero cache reuse. Each produced the same 358-token answer as the 16K pilot, 12/12 correct in order with thinking off. All five exited with code zero and verified recovery in 3.27–4.02 s.
 
 | Slot | Run suffix | First text (s) | Request (s) | Input tok/s | Output tok/s | Min free VRAM (GiB) | Min available RAM (GiB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -153,7 +156,7 @@ The owner ran `mtp-7a1f0dea36be4ab0b9eee642e17fc453` on 2026-12-20. The six [evi
 | Minimum free VRAM / available RAM, GiB | 5.50 / 26.94 | 4.49 / 26.77 |
 | Peak CPU / GPU junction, °C | 62.9 / 77 | 63.4 / 79 |
 
-The model accepted 640/852 proposed tokens (75.12%). Generation sped up 59.35% and median decode time fell from 8.15 to 5.10 s. Initial processing slowed slightly and first text arrived about 0.63 s later. The full request still saved 2.40 s at the median and met the [screening criterion](protocol.md#step-c--embedded-drafting-at-32k). The GPU model buffer grew from 17,502.54 to 18,033.82 MiB and the draft context added 42.5 MiB of logged GPU KV buffers. Total minimum free VRAM fell by 1.01 GiB. With drafting there was about 1.49 GiB above the 3 GiB stop at the lowest sample.
+The model accepted 640/852 proposed tokens (75.12%). Generation sped up 59.35% and median decode time fell from 8.15 to 5.10 s. Initial processing slowed slightly and first text arrived about 0.63 s later. The full request still saved 2.40 s at the median and met the [screening criterion](protocol.md#phase-3-part-7--embedded-drafting-at-32k). The GPU model buffer grew from 17,502.54 to 18,033.82 MiB and the draft context added 42.5 MiB of logged GPU KV buffers. Total minimum free VRAM fell by 1.01 GiB. With drafting there was about 1.49 GiB above the 3 GiB stop at the lowest sample.
 
 Six workers exited zero and verified recovery in 3.21–3.81 s. No monitoring warnings, swap growth, memory PSI full avg10, SVM errors or new fatal diagnostics. The integrated display boot advisory was unchanged. With the configured 272 W cap unchanged, 10/42 ordinary and 15/42 drafting prompt power samples were higher, peaking at 315 and 307 W respectively. No decode samples exceeded it. Mean power before and after first text was 241/153 W without drafting and 256/137 W with drafting. These samples do not establish energy consumption per request.
 
@@ -161,7 +164,7 @@ Six workers exited zero and verified recovery in 3.21–3.81 s. No monitoring wa
 
 The owner ran `mtp-tasks-bbcf45285b2545d89f364219ca063718` at base `14c75e7` with local changes. Verified all nine [attempts](evidence.csv) against the source hashes at review, regenerated manifests and prompts, rescored answers, worker logs, draft counters, power samples and exits. All evaluated the complete input without reuse. Eight passed, one failed on content and three never ran. All nine completed normally at the server, exited zero and verified release in 3.11–4.01 s. The entire batch remains stopped.
 
-**Python lookup assertions.** All six requests scored 12/12 with identical text in each pair. The three seeds used 24,638, 24,656 and 24,628 input tokens and generated 339, 342 and 340 tokens respectively. Two-token drafting won 3/3 pairs by 3.17, 2.21 and 2.19 s. It accepted 619/800 proposals (77.38%) and met the [prespecified criteria](protocol.md#step-c--python-and-english-output). This supports drafting for the constrained assertion task. No generated code was executed and general programming performance remains unknown.
+**Python lookup assertions.** All six requests scored 12/12 with identical text in each pair. The three seeds used 24,638, 24,656 and 24,628 input tokens and generated 339, 342 and 340 tokens respectively. Two-token drafting won 3/3 pairs by 3.17, 2.21 and 2.19 s. It accepted 619/800 proposals (77.38%) and met the [prespecified criteria](protocol.md#phase-3-part-8--python-and-english-output). This supports drafting for the constrained assertion task. No generated code was executed and general programming performance remains unknown.
 
 | Three runs per mode | Off | MTP 2 |
 | --- | ---: | ---: |
@@ -179,7 +182,7 @@ On seed 84102, run `6258fa12` evaluated 24,646 tokens with MTP off and generated
 
 ### Step C · English v2 results
 
-The owner ran `mtp-prose-60a001b7432249fe85748987443615af` with local changes on base `14c75e7`. Verified the three [attempts](evidence.csv) against their source hashes at review, regenerated prompts, answer keys, previous controls, logs, draft counts, watchdog samples and exits. Three of six requests ran. Two passed all 12 marker checks and one failed the [one-sentence requirement](protocol.md#step-c--english-v2). All three had thinking off, evaluated the entire prompt with zero cache reuse and ended normally at the server.
+The owner ran `mtp-prose-60a001b7432249fe85748987443615af` with local changes on base `14c75e7`. Verified the three [attempts](evidence.csv) against their source hashes at review, regenerated prompts, answer keys, previous controls, logs, draft counts, watchdog samples and exits. Three of six requests ran. Two passed all 12 marker checks and one failed the [one-sentence requirement](protocol.md#phase-3-part-9--english-v2). All three had thinking off, evaluated the entire prompt with zero cache reuse and ended normally at the server.
 
 | Seed | Drafting | Input / output tokens | First text, s | Request, s | Output tokens/s | Marker checks |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -287,7 +290,7 @@ Across 1,128 watchdog samples, available RAM stayed at or above 24.69 GiB rounde
 
 ### Mega 2 results
 
-The owner completed `mega2-full-a1bb69d3c969496f9f8aeeb9c493970d` under the [protocol](protocol.md#mega-2). Its summary SHA-256 is `11650726bbf2d7fab68ee02aa574656b5fed8dc8e33a8be181f3cf3daf22ff13`. The first 234 rows match `mega2-full-2fc552c947bc45d89047abf306280f94`. Original case 235 scored 6/7 and exited zero. RAM and VRAM returned, but 460 KiB of net swap prevented verified release. It remains a separate failed attempt. After review and a new boot the authorized repeat scored 6/7 again with verified release. All 91 deferred rechecks ran. The two benchmark sessions took 10 h 49 min combined, excluding the gap between boots.
+The owner completed `mega2-full-a1bb69d3c969496f9f8aeeb9c493970d` under the [protocol](protocol.md#phase-4--mega-2). Its summary SHA-256 is `11650726bbf2d7fab68ee02aa574656b5fed8dc8e33a8be181f3cf3daf22ff13`. The first 234 rows match `mega2-full-2fc552c947bc45d89047abf306280f94`. Original case 235 scored 6/7 and exited zero. RAM and VRAM returned, but 460 KiB of net swap prevented verified release. It remains a separate failed attempt. After review and a new boot the authorized repeat scored 6/7 again with verified release. All 91 deferred rechecks ran. The two benchmark sessions took 10 h 49 min combined, excluding the gap between boots.
 
 Verified the stopped batch, ordered plan, worker fingerprints, fixture text, regenerated answer keys, scores and retry queue. The [ledger](evidence.csv) groups primary cases by task and effort. The 268 first-pass cases include 260 primary comparisons, six configuration variants and two three-chat resident cases. Of 268 cases, 102 were exact, 93 completed with errors and 73 reached the output limit. The scored data contain 272 initial chats plus 91 rechecks. The original failed attempt is additional. Count only the 260 primary comparisons when comparing efforts. There are 52 distinct synthetic prompts, including 40 ledger and trace prompts. Reused prompts and small cells limit generalization.
 
@@ -318,7 +321,7 @@ At 20/40/60/75/85% fill, low solved 7/7/9/6/8 of ten ledger and trace requests r
 
 ### Mega 3 results
 
-The owner ran parts 1–3 on the installed Q4_K_M model with the standalone ROCm0 worker. See [grouped results](evidence.csv), [pinned summaries](../configs/mega3-review.json) and the [protocol](protocol.md#mega-3). Checked the saved plans, hashes, expected answers, worker exits and recovery. The runs processed 11,780,894 input and 463,897 generated tokens including reasoning over 9 h 59 min 45 s of combined part time. The same examples recur across conditions. These counts describe the workload and cannot estimate general coding accuracy.
+The owner ran parts 1–3 on the installed Q4_K_M model with the standalone ROCm0 worker. See [grouped results](evidence.csv), [pinned summaries](../configs/phase4m3_limits.json) and the [protocol](protocol.md#phase-4--mega-3). Checked the saved plans, hashes, expected answers, worker exits and recovery. The runs processed 11,780,894 input and 463,897 generated tokens including reasoning over 9 h 59 min 45 s of combined part time. The same examples recur across conditions. These counts describe the workload and cannot estimate general coding accuracy.
 
 | Part | Elapsed | Strict JSON exact | Exact allowing one JSON fence | Budget spent before visible text | Min free VRAM |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -469,9 +472,47 @@ Patch and API each scored 12/12, regression 11/12 and state 10/12. At request 42
 
 All 48 releases verified, with zero watchdog warnings or blocking faults in 3,266 samples. Minimum free VRAM was 3.81 GiB and available RAM 26.16 GiB with no sampled swap growth. Peak CPU, GPU edge, junction and memory temperatures were 67.1, 58, 82 and 70 °C. Keep the 64K standalone ROCm0 worker, 37 layers, Q8_0 KV, MTP depth two and xhigh/8K for diagnostics. Keep independent validation of boundary logic and state calculations.
 
-**Next action.** Run [Part 2](../README.md#phase-5--application-and-resident-confirmation) once on the normal desktop. Test one nine-turn session per task and input size, 108 calls in about two hours. Part 3 remains optional for a continuously loaded service. Its 18 calls span at least 45 minutes on a single worker. Neither phase qualifies a default. No further cold retest is planned.
+**Original plan.** Run [Part 2](../README.md#phase-5--application-and-resident-confirmation) once on the normal desktop. Test one nine-turn session per task and input size, 108 calls in about two hours. Part 3 remains optional for a continuously loaded service. Its 18 calls span at least 45 minutes on a single worker. Neither phase qualifies a default. No further cold retest is planned.
 
 The revised runner revalidated the stopped archive. All 213 offline tests passed. A mock interruption in Part 3 preserved all 108 Part 2 answers and restarted only the continuous session. Manual pause, explicit resume, evidence integrity and optional shutdown are described in the [protocol](protocol.md#phase-5--application-and-resident-confirmation). No live resident requests or power-off attempts were made during implementation.
+
+### Phase 5 · Part 2 recovery timeout
+
+On 24 December the owner selected Parts 2 and 3. Batch `phase5-p2-0b7b4207ce6d495cbf07cd26301add1c` stopped after 1,555.48 s. The first two worker hashes and reconstructed rows matched. The answers scored 9/9 each for patch at 8K, state at 24K and regression at 48K in the 64K window. Only 18 answers belong to sessions with verified release.
+
+Worker `smoke-20261224T164250.460750Z-b568bbe1` exited with code 0 at 17:49:47 CET. All 45 post-exit samples showed an empty model list, free VRAM exactly at baseline and available RAM within 41 MiB of baseline. System swap increased from 496 to 2,756 KiB during inference and remained 2,260 KiB above baseline throughout recovery. No further swap-in or swap-out occurred during those 45 samples. The exact no-growth rule alone prevented release verification. The counters cannot attribute the swap to a process. Across the three workers, minimum available RAM was 23.92 GiB and free VRAM 3.80 GiB. No watchdog warnings or faults were logged.
+
+The summary was saved at 17:50:33 CET. Ubuntu logged an orderly power-off at 17:52:33 CET. The reviewed retry verifies the stopped archive and shutdown, preserves the two valid sessions and records any successor separately. The [protocol](protocol.md#phase-5--application-and-resident-confirmation) defines the extra resident swap check and post-reboot idle requirements. No new inference or power-off was requested during implementation.
+
+### Phase 5 · Part 2 runtime update
+
+The 26 December retry `phase5-p2-cfbe7499743046a59a8041f130d2e950` passed the 60-second idle check, then stopped at discovery with zero model loads and zero requests. The two rows were carried over from 24 December. The owner cancelled shutdown. The launcher and model were unchanged. Ollama changed from 0.40.21 to 0.40.26, llama.cpp from `59b716523` to `868803eb5`, the HIP and server implementation files changed, and the kernel moved from 7.0.0-48-generic to 7.0.0-56-generic. Both branches checked the same old runtime hashes. The discovery error prevented the sensor wake on a suspended dedicated GPU, producing secondary errors.
+
+The new metadata-only 64K check `preflight-9f3a4d2dabc74d36bfb740227505ecc9` verified the 33.60 GiB GGUF and identified the RX 7900 XTX on ROCm0 with its 272 W cap. It reported 23.96 GiB free VRAM and 25.35 GiB available RAM. Close memory-heavy programs to meet the separate 26.13 GiB post-reboot idle requirement. The retry was restricted to this reviewed runtime and the 64K resident plan.
+
+### Phase 5 · Final resident results
+
+The final batch `phase5-p2-7e3e2d5662164553b04fd512c1e4eadd` carried two verified sessions from 24 December. On 26 December it ran sessions 3 through 9 with the new runtime, 64K, 37 layers, Q8_0 K/V, MTP depth 2, xhigh and 8,192 output tokens. Six new sessions verified release, including extended residual reviews for sessions 3 and 6. With the two carried rows this gives 72 exact turns in eight verified sessions. The new build alone produced 63/63 exact turns including the stopped ninth session, 54 in fully released sessions. Exclude the earlier session 3 attempt from these totals. Sessions 10–12 and the 45-minute Part 3 remain unobserved.
+
+| New sessions 3–9, seven observations per turn | Median request s | Median first visible s | Median cached tokens |
+| --- | ---: | ---: | ---: |
+| Cold | 16.44 | 16.06 | 0 |
+| Repeat | 3.52 | 2.98 | 24,581 |
+| Changed question | 3.78 | 3.34 | 24,073 |
+| Late edit | 16.35 | 15.84 | 14 |
+| Early edit | 16.02 | 15.55 | 14 |
+| Follow-up | 3.37 | 2.89 | 24,581 |
+| Second follow-up | 4.12 | 3.65 | 24,775 |
+| Unrelated | 16.41 | 16.01 | 14 |
+| Return | 16.06 | 15.70 | 14 |
+
+Cold median prompt and decode speeds were 1,819 and 70.25 tokens/s. First load was 44.01 s, the next six 2.92–2.94 s. All seven repeats and returns matched the first visible answer byte for byte. Follow-ups supplied expected assistant messages. This measures controlled prefix reuse. The longest verified session was 428.7 s on this build, 600.1 s on the previous build, both including waits.
+
+**Stop.** Worker `smoke-20261226T105620.432045Z-26c0f077` exited zero after 9/9 exact 48K patch turns. All 45 post-exit observations found no loaded model, restored VRAM, improved available RAM and no page movement. Swap rose from 328 to 700 KiB during the worker. A recovery reading of 0.01% full memory PSI avg10 made the extended residual check ineligible. Net growth of 372 KiB still failed the strict 45-second rule. The counters do not identify the process or prove a leak. Leave the failure and recovery policy intact.
+
+**Hardware.** Seven new sessions kept at least 24.02 GiB available RAM and 4.09 GiB free dedicated VRAM. CPU peaked at 64.75 °C, GPU edge/junction/memory at 57/89/70 °C and GPU power at 309 W sampled. No watchdog warnings or blocking hardware faults. The 272 W cap is a setting. An individual reading does not measure sustained consumption.
+
+**Handoff.** Reviewed 1,285 run directories and 1,366 response records through 26 December. Verified the prior chain through Mega 3, 191 completed Phase 5 worker rows and the final diagnostic answers. Preserve the earlier version's measurements separately. The [evidence ledger](evidence.csv) counts resident answers per actual attempt, including the first session 3 stop. No new inference, benchmark code, queued run or shutdown. Only consider targeted real-code, WhatsApp and sustained-use evaluations if the intended application needs them.
 
 ### What the installed model uses
 
@@ -541,7 +582,7 @@ The repeatability column includes two warm calls in its resource extrema. Logged
 
 The 8K run took 77.29 s through the final sample, including 69.33 s of prelaunch checks and file verification. First visible answer took 610 ms after dispatch. Prompt processing was 64.21 tok/s. Decode measured 29.64 tok/s over only two intervals. Nine samples showed no swap activity or growth, zero PSI full avg10, CPU peak 52.75 °C, GPU edge/junction/memory peaks 37/48/54 °C and GPU power peak 79 W. No warnings or detected faults. Worker exit code zero. Memory recovered within tolerances.
 
-The [larger allocation commands](../README.md#phase-3--context-allocation) use the same tiny prompt. The saved 8K pass satisfies the 16K prerequisite. Filling a window and validating retrieval require independent tests.
+The [larger allocation commands](../README.md#phase-3-part-1--context-allocation) use the same tiny prompt. The saved 8K pass satisfies the 16K prerequisite. Filling a window and validating retrieval require independent tests.
 
 ## Phase 1 and 2 standalone results
 

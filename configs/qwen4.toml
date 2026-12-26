@@ -1,0 +1,65 @@
+# Observed local candidate, 2026-12-26. No default passed accuracy qualification.
+[candidate]
+qualified = false
+use = "supervised programming"
+model = "qwen4:35b-a3b"
+manifest_sha256 = "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd"
+gguf_sha256 = "daea797ee6a0390bb39e5326cc8655400d2adaff038a9ef663991723546af1f5"
+weight_quantization = "Q4_K_M"
+runtime = "868803eb5"
+ollama_package = "0.40.26"
+kernel = "7.0.0-56-generic"
+evidence = "phase5-p2-7e3e2d5662164553b04fd512c1e4eadd"
+
+[server]
+executable = "/usr/local/lib/ollama/llama-server"
+model_path = "/usr/share/ollama/.ollama/models/blobs/sha256-daea797ee6a0390bb39e5326cc8655400d2adaff038a9ef663991723546af1f5"
+device = "ROCm0"
+gpu_layers = 37
+threads = 6
+context = 65536
+parallel = 1
+kv_type = "q8_0"
+draft_kv_type = "q8_0"
+draft_max = 2
+spec_type = "draft-mtp"
+flash_attention = true
+batch = 512
+ubatch = 512
+load_mode = "mmap"
+lazy = true
+tensor_override = "per_layer_token_embd=CPU"
+reasoning = "on"
+reasoning_effort = "xhigh"
+reasoning_format = "deepseek"
+jinja = true
+offline = true
+mmproj = false
+warmup = false
+webui = false
+agent = false
+slots = true
+log_verbosity = 4
+transport = "private Unix socket with ephemeral API key"
+
+[request]
+path = "/v1/chat/completions"
+model = "qwen4-35b-a3b-q4-k-m"
+temperature = 0
+stream = true
+max_tokens = 8192
+[request.stream_options]
+include_usage = true
+[request.chat_template_kwargs]
+enable_thinking = true
+reasoning_effort = "xhigh"
+
+[policy]
+# Suggested limits, including template overhead in input.
+input_target = 24576
+input_limit = 49152
+margin = 512
+load_timeout_s = 180
+request_timeout_s = 300
+release_timeout_s = 45
+automatic_retries = 0

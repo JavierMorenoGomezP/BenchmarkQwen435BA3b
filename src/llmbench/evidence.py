@@ -1,14 +1,15 @@
 """Per-attempt evidence, including incomplete runs after a power loss."""
 
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
 import os
+from pathlib import Path
+import subprocess
 import sys
 import time
-from contextlib import contextmanager
-from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -88,13 +89,13 @@ def _reviewed_stop(paths, batch_id, fingerprint, style, count):
 
 
 def reviewed_prose_stop():
-    return _reviewed_stop(runs()[-9:], profile.PROSE_REVIEW_BATCH, profile.PROSE_REVIEW_SHA256, "prose", 9)
+    return _reviewed_stop(runs()[-9:], profile.P3P8_REVIEW_BATCH, profile.P3P8_REVIEW_SHA256, "prose", 9)
 
 
 def thinking_prerequisites():
     paths = runs()[-12:]
-    first = _reviewed_stop(paths[:9], profile.PROSE_REVIEW_BATCH, profile.PROSE_REVIEW_SHA256, "prose", 9)
-    last = _reviewed_stop(paths[9:], profile.ENGLISH_REVIEW_BATCH, profile.ENGLISH_REVIEW_SHA256, "prose-v2", 3)
+    first = _reviewed_stop(paths[:9], profile.P3P8_REVIEW_BATCH, profile.P3P8_REVIEW_SHA256, "prose", 9)
+    last = _reviewed_stop(paths[9:], profile.P3P9_REVIEW_BATCH, profile.P3P9_REVIEW_SHA256, "prose-v2", 3)
     return first, last
 
 
@@ -180,8 +181,7 @@ class Record:
         self.path.mkdir(mode=0o700)
         sync_dir(self.path.parent)
         print(f"Saving evidence in {self.path}", file=sys.stderr, flush=True)
-        sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                   for p in sorted(Path(__file__).parent.glob("*.py"))}
+        sources = current_sources()
         save(self.path / "manifest.json", {
             "run_id": self.path.name, "boot": monitor.boot_id(), "plan": plan,
             "revision": desktop.command("git", "rev-parse", "HEAD"), "source_sha256": sources,
@@ -270,9 +270,52 @@ def _resolve_unverified():
     return f"Marked {path.name} reviewed-idle; inference remains failed and residual swap is recorded."
 
 
+def check_shutdown(path, boot):
+    """Verify the end of the reviewed boot, including the gap after telemetry stopped."""
+    old = read(path / "manifest.json")["boot"]
+    if old == boot:
+        raise RuntimeError("Expected a new boot following the reviewed shutdown")
+    events = [json.loads(line) for line in (path / "events.jsonl").read_text().splitlines()]
+    workers = [e for e in events if e["event"] in ("worker_started", "worker_exited")]
+    if (len(workers) != 2 or workers[0]["event"] != "worker_started" or workers[1]["event"] != "worker_exited"
+            or workers[0]["pid"] != workers[1]["pid"] or workers[1]["returncode"] != 0):
+        raise RuntimeError("Missing clean exit for the reviewed worker")
+    tail = subprocess.run(["journalctl", "--no-pager", "-q", "-b", old, "--since",
+                           f"@{int(events[-1]['epoch_s'])}", "-o", "json",
+                           "--output-fields=MESSAGE,_SYSTEMD_UNIT,_TRANSPORT,_COMM,PRIORITY"],
+                          capture_output=True, text=True, timeout=10)
+    poweroff = False
+    for line in tail.stdout.splitlines():
+        event = json.loads(line)
+        message = str(event.get("MESSAGE", ""))
+        if (event["_BOOT_ID"] != old or monitor.FAULT.search(message)
+                or int(event.get("PRIORITY", 7)) <= 2):
+            raise RuntimeError("Fault or boot mismatch in shutdown journal")
+        if event.get("_COMM") == "systemd" and message.startswith("Reached target poweroff.target "):
+            poweroff = True
+    if tail.returncode or tail.stderr.strip() or not poweroff:
+        raise RuntimeError("Could not verify the previous clean poweroff")
+
+
+def restart_review(path, boot):
+    check_shutdown(path, boot)
+    blockers, advisories = [], []
+    monitor.screen_journal(blockers, advisories)
+    if blockers:
+        raise RuntimeError(" / ".join(blockers))
+    print("Checking 60 seconds of idle resources on the new boot. No model loaded.", flush=True)
+    baseline = read(path / "result.json")["baseline"]
+    observation = observe_idle(boot, baseline, advisories)
+    if isinstance(observation, str):
+        raise RuntimeError(observation)
+    if observation["residual_swap_used_bytes"] > baseline["swap_used_bytes"]:
+        raise RuntimeError("Swap remains above the original baseline")
+    return dict(observation, boot=boot, previous_poweroff_verified=True, previous_worker=path.name)
+
+
 def observe_idle(boot, baseline, advisories):
     """Observe this boot without changing the historical verdict or writing any files."""
-    from . import smoke
+    from . import runner
 
     caps = {}
     journal = monitor.Journal()
@@ -305,8 +348,8 @@ def observe_idle(boot, baseline, advisories):
         host = desktop.sample(faults, warnings, caps)
         if faults or warnings:
             return f"Resource recovery is not clean: {' / '.join(faults + warnings)}"
-        sample = smoke.readings(host)
-        if not smoke.headroom_recovered(baseline, sample):
+        sample = runner.readings(host)
+        if not runner.headroom_recovered(baseline, sample):
             return "RAM or VRAM headroom has not recovered to the recorded baseline tolerance."
         swap_pages = (sample["swap_in_pages"], sample["swap_out_pages"])
         if initial_swap_pages is None:
@@ -342,3 +385,25 @@ def observe_idle(boot, baseline, advisories):
         "swap_used_nonincreasing": True,
         "residual_swap_used_bytes": swap_used,
     }
+
+
+FILES = ("manifest.json", "inventory.json", "workload.json", "server.log", "events.jsonl", "result.json")
+
+
+def worker_hash(path):
+    digest = hashlib.sha256()
+    for name in FILES:
+        digest.update(hashlib.sha256((path / name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def current_sources():
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(__file__).parent.glob("*.py"))}
+
+
+def source_digest(code):
+    return hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest()
