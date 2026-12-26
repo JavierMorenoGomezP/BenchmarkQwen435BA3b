@@ -312,6 +312,8 @@ ls -lt .local/smoke/mega3-p*.json
 | 2 | How do cache reuse, source edits, follow-ups and topic switches affect latency and correctness? | 12 sessions × 9 turns | ~2 h | 3 h |
 | 3 (optional) | Does one model load stay responsive through three cycles with long idle periods? | 1 session × 18 turns | 45–60 min | 1 h |
 
+**Runtime update for the Part 2 retry.** The 26 December preflight stopped before loading. The same retry command now accounts for this exact zero-request attempt and verifies the updated Ollama 0.40.26, llama.cpp build `868803eb5`, ROCm files and kernel. The first two sessions retain the old runtime. Review timings by version. The next 48K session is the first live test of the new build.
+
 **Continue the reviewed Part 2 stop.** Save your work and close memory-heavy applications first. Keep Ollama idle. The retry verifies the original shutdown and requires 60 seconds of idle telemetry with at least 26.13 GiB of RAM available, recovered VRAM and no new swap-out. The command keeps sessions 1–2, repeats the entire 48K regression session, finishes sessions 4–12, then runs Part 3. Allow about three hours for 108 requests, with a four-hour limit plus the shutdown delay. Only this specific stop is eligible.
 
 ```bash
@@ -319,7 +321,7 @@ cd ~/Projects/BenchmarkQwen435BA3b &&
 PYTHONPATH=src python3 -B -m llmbench phase5p2_resident phase5p3_sustain --retry-3 --run --sleep
 ```
 
-Omit both `--run` and `--sleep` for the offline schedule. After a later deliberate pause replace `--retry-3` with `--resume`. A failed idle check before queue creation leaves the retry available and does not request shutdown.
+Omit both `--run` and `--sleep` for the offline schedule. After a later deliberate pause replace `--retry-3` with `--resume`. A failed idle check or initial runtime preflight before queue creation leaves the retry available and does not request shutdown. The preflight report is in `.local/preflight/`.
 
 **Original selection.** Run Part 2 alone or include `phase5p3_sustain` for the optional sustained test. Omit `--run` for a fully offline preview.
 

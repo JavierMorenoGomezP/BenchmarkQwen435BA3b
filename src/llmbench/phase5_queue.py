@@ -111,6 +111,8 @@ def measure(path, plan, result):
                release=result["release"], artifacts_sha256=evidence.worker_hash(path))
     if "residual_review" in result:
         row["residual_review"] = result["residual_review"]
+    if "runtime_build" in plan:
+        row["runtime_build"] = plan["runtime_build"]
     saved = evidence.read(path / "workload.json")
     turns = saved.get("turns", [saved])
     answers = result.get("responses") or [result["response"]]
@@ -156,6 +158,15 @@ def summarize(part, rows):
     if part == BIS:
         return phase5p1bis_recheck.summarize(rows, summary)
     if part == 2:
+        changed = [r for r in rows if "runtime_build" in r]
+        if changed and len(changed) != len(rows):
+            carried = rows[:phase5p2_retry.CARRIED]
+            if rows[len(carried):] != changed:
+                raise RuntimeError("Unexpected runtime transition in Part 2")
+            return dict(summary, diagnostic_only=True, profile=rows[0]["trial"]["effort"],
+                        perfect_sessions=sum(r["correct"] for r in rows),
+                        by_runtime={"0.40.21": summarize(2, carried),
+                                    profile.RESIDENT_OLLAMA: summarize(2, changed)})
         return phase5p2_resident.summarize(rows, chats, summary)
     if part == 3:
         return phase5p3_sustain.summarize(rows, chats, summary)
@@ -167,6 +178,9 @@ def worker_plan(trial, anchors, index, name, controls, rest=None):
     plan = plan_for(trial, anchors, index)
     plan.update(offline=False, comparison_id=name, comparison_index=index, prior_mtp=mtp_id,
                 prior_workload=refs.get(str(WINDOW)))
+    if (trial.part == 3 or (trial.part == 2 and index > phase5p2_retry.CARRIED)) and (
+            controls[3].get("ollama", {}).get("version") == profile.RESIDENT_OLLAMA):
+        plan["runtime_build"] = profile.RESIDENT_BUILD
     if rest is not None:
         plan["rest_started"] = rest
     return plan
@@ -213,7 +227,7 @@ def prerequisites(parts):
     batches = {}
     sources = evidence.current_sources()
     for path in (evidence.ROOT / "smoke").glob("phase5-*.json"):
-        if archive and path.stem == archive["id"]:
+        if archive and path.stem in (archive["id"], archive.get("reviewed_block")):
             continue
         batch = evidence.read(path)
         part = batch["part"]
@@ -238,6 +252,9 @@ def prerequisites(parts):
     if not batches:
         require_next(parts[0], None)
     controls, _, known, _ = phase4m3_limits.prior_parts(history[:before])
+    if archive and archive.get("reviewed_block"):
+        prior, refs, mtp, settings, rehearsal = controls
+        controls = prior, refs, mtp, phase5p2_retry.updated_environment(settings), rehearsal
     if set(known) != set(phase4m3_limits.TITLES):
         raise RuntimeError("Complete and review all Mega 3 parts first")
     source = known[6]["id"]
@@ -275,6 +292,8 @@ def prerequisites(parts):
             plan = worker_plan(trial, anchors, i, origin["id"], controls)
             saved = dict(manifest["plan"])
             saved.pop("rest_started", None)
+            if "runtime_build" in plan and conditions.environment(evidence.read(path/"inventory.json")) != controls[3]:
+                raise RuntimeError("Changed resident worker environment")
             verify = paused_worker if row.get("paused") else measure
             if (saved != plan or manifest["source_sha256"] != origin["source_sha256"]
                     or path.name != row["run_id"] or verify(path, plan, evidence.read(path/"result.json")) != row):
@@ -375,6 +394,25 @@ def run(preflight, parts, *, resume=False, sleep=False, retry=False):
         return code or int(not shutdown_ok)
 
 
+def check_environment(report, expected):
+    if not report["inventory_blockers"]:
+        actual = conditions.environment(report)
+        if actual != expected:
+            changed = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
+            report["inventory_blockers"].append("Changed Phase 5 environment: " + ", ".join(changed))
+
+
+def startup_check(preflight, expected):
+    """Keep initial discovery failures outside the queue and its shutdown countdown."""
+    report = preflight("llama.cpp", "installed", context=WINDOW)
+    check_environment(report, expected)
+    path = evidence.output_dir("preflight") / (report["run_id"] + ".json")
+    evidence.save(path, report)
+    print(f"Preflight  {path}", flush=True)
+    runner.validate(report)
+    return report["llama.cpp"]
+
+
 def dispatch(preflight, parts, controls, source, previous, started, control):
     sources = evidence.current_sources()
     boot = monitor.boot_id()
@@ -399,6 +437,10 @@ def dispatch(preflight, parts, controls, source, previous, started, control):
                          max_seconds=LIMITS[part], order=[asdict(c) for c in sequence], runs=[])
             if retry:
                 phase5p2_retry.carry_sessions(batch, previous, boot)
+        if verified is None and controls[3].get("ollama", {}).get("version") == profile.RESIDENT_OLLAMA:
+            verified = startup_check(preflight, controls[3])
+            if monitor.boot_id() != boot or evidence.current_sources() != sources:
+                raise RuntimeError("Boot or software changed during startup")
         path = evidence.output_dir("smoke") / (name + ".json")
         evidence.save(path, batch)
         control.started = True
@@ -433,11 +475,9 @@ def dispatch(preflight, parts, controls, source, previous, started, control):
                     nonlocal verified
                     report = preflight("llama.cpp", "installed", context=WINDOW, verified=verified)
                     report["llama.cpp"]["requested_gpu_layers"] = plan["gpu_layers"]
-                    if not report["inventory_blockers"]:
-                        if conditions.environment(report) != controls[3]:
-                            report["inventory_blockers"].append("Runtime or environment differs from Mega 3")
-                        elif verified is None:
-                            verified = report["llama.cpp"]
+                    check_environment(report, controls[3])
+                    if not report["inventory_blockers"] and verified is None:
+                        verified = report["llama.cpp"]
                     return report
 
                 result = runner.attempt(plan, inspect, controls[0], pause_requested=lambda: control.paused)
@@ -475,7 +515,13 @@ def dispatch(preflight, parts, controls, source, previous, started, control):
         print(f"Part {part} complete in {batch['elapsed_s']/60:.1f} min  |  "
               f"{console.score_text(summary['exact'], summary['chats'])} exact  |  "
               f"{summary['min_free_vram_gib']:.2f} GiB minimum free VRAM")
-        console.speeds([c for row in batch["runs"] for c in row["chats"]], summary=True)
+        if "by_runtime" in summary:
+            for version, group in summary["by_runtime"].items():
+                print(f"Ollama {version}  |  {group['exact']}/{group['chats']} exact")
+                rows = [r for r in batch["runs"] if ("runtime_build" in r) == (version == profile.RESIDENT_OLLAMA)]
+                console.speeds([c for row in rows for c in row["chats"]], summary=True)
+        else:
+            console.speeds([c for row in batch["runs"] for c in row["chats"]], summary=True)
         if part == 1:
             for effort, metrics in summary["profiles"].items():
                 print(f"{effort:8}{metrics['exact']}/60  |  qualified {metrics['qualified']}")

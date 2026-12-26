@@ -36,6 +36,15 @@ RUNTIME = {
     "libllama-server-impl.so": "b0e02d3f74062eefb698c9324b05bb87f0583e148370376a31b761ca9f89599f",
     "libggml-hip.so": "5a037e46f85c0b9c070943e8a6ff13bfb938582ab70402702d73c6a9c5b0452f",
 }
+# Reviewed 64K resident continuation. Keep the original pins for archived comparisons.
+RESIDENT_OLLAMA = "0.40.26"
+RESIDENT_KERNEL = "7.0.0-56-generic"
+RESIDENT_BUILD = "868803eb5"
+RESIDENT_RUNTIME = {
+    "llama-server": RUNTIME["llama-server"],
+    "libllama-server-impl.so": "4d60bd951e2f0918395d643ebdfbe2a9817d8c43f4d1be174c45d4e6963b05fd",
+    "libggml-hip.so": "6315dc0747ee8f373d08f95bfcb60c402c5278306e4be87192d6617d37e6da25",
+}
 VULKAN_FILES = {
     "/usr/local/lib/ollama/vulkan/libggml-vulkan.so": "77bbc1955934173738c83fd7c2e441a86b534a031c9481afb5cb7f14a06ee3ce",
     "/usr/share/vulkan/icd.d/radeon_icd.json": "bca32a660ca32a42b598d53cdc63b3e3e917ea40c0b3b1e00fdbd3115280b51d",

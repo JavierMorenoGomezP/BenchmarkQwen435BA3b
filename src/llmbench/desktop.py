@@ -225,7 +225,10 @@ def sample(blockers, warnings, caps, *, inventory=False, strict=True):
 
 
 def snapshot(blockers, warnings, *, strict=False):
-    data = sample(blockers, warnings, {}, inventory=True, strict=strict)
+    # A software mismatch must not suppress the PCI-verified wake for sensor reads.
+    hardware_blockers = []
+    data = sample(hardware_blockers, warnings, {}, inventory=True, strict=strict)
+    blockers.extend(hardware_blockers)
     journals = {name: bool(command("journalctl", "--no-pager", "-q", "-b", "-n", "1",
                                    "-o", "json", "--output-fields=PRIORITY", *args))
                 for name, args in {"kernel": ["-k"], "ollama": ["-u", "ollama.service"]}.items()}

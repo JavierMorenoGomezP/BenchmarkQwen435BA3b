@@ -484,6 +484,12 @@ Worker `smoke-20261224T164250.460750Z-b568bbe1` exited with code 0 at 17:49:47 C
 
 The summary was saved at 17:50:33 CET. Ubuntu logged an orderly power-off at 17:52:33 CET. The reviewed retry verifies the stopped archive and shutdown, preserves the two valid sessions and records any successor separately. The [protocol](protocol.md#phase-5--application-and-resident-confirmation) defines the extra resident swap check and post-reboot idle requirements. No new inference or power-off was requested during implementation.
 
+### Phase 5 · Part 2 runtime update
+
+The 26 December retry `phase5-p2-cfbe7499743046a59a8041f130d2e950` passed the 60-second idle check, then stopped at discovery with zero model loads and zero requests. The two rows were carried over from 24 December. The owner cancelled shutdown. The launcher and model were unchanged. Ollama changed from 0.40.21 to 0.40.26, llama.cpp from `59b716523` to `868803eb5`, the HIP and server implementation files changed, and the kernel moved from 7.0.0-48-generic to 7.0.0-56-generic. Both branches checked the same old runtime hashes. The discovery error prevented the sensor wake on a suspended dedicated GPU, producing secondary errors.
+
+The new metadata-only 64K check `preflight-9f3a4d2dabc74d36bfb740227505ecc9` verified the 33.60 GiB GGUF and identified the RX 7900 XTX on ROCm0 with its 272 W cap. It reported 23.96 GiB free VRAM and 25.35 GiB available RAM. Close memory-heavy programs to meet the separate 26.13 GiB post-reboot idle requirement. The [retry command](../README.md#phase-5--application-and-resident-confirmation) still selects sessions 3–12 and Part 3. Report performance by runtime. Inference and recovery on the new runtime remain untested.
+
 ### What the installed model uses
 
 The [Qwen model card](https://huggingface.co/Qwen/Qwen4-35B-A3B) distinguishes the 35B mixture of experts (about 3B active per token), an additional 20B n-gram lookup table and a 2B multi-token prediction module (MTP). We use the installed quantized Q4_K_M text model. The 35/42 layer count describes GPU placement. The remaining layers still participate on the CPU. The worker uses no vision projector. Step C explicitly compares speculative decoding off and on.

@@ -6,7 +6,7 @@ import sys
 from uuid import uuid4
 
 from . import desktop, llama, monitor, ollama
-from .profile import CONTEXT, WORKER_CONTEXTS, llama_preview
+from .profile import CONTEXT, RESIDENT_BUILD, RESIDENT_OLLAMA, WORKER_CONTEXTS, llama_preview
 
 
 def preflight(engine="ollama", weights="installed", *, context=CONTEXT, verified=None, device=None):
@@ -40,6 +40,9 @@ def preflight(engine="ollama", weights="installed", *, context=CONTEXT, verified
             extra["llama.cpp"] = {"weights": weights, "skipped": "Blocked before file verification"}
         else:
             plan = llama_preview(weights, context=context)
+            if (context == 65536 and weights == "installed" and device is None
+                    and model.get("version") == RESIDENT_OLLAMA):
+                plan["runtime_build"] = RESIDENT_BUILD
             if device is not None:
                 plan.update(backend_test=True, device=device)
                 print("Verifying ROCm and Vulkan on the RX 7900 XTX.", file=sys.stderr, flush=True)
