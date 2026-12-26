@@ -2,6 +2,8 @@
 
 Local Ollama benchmarking on Ubuntu for `qwen4:35b-a3b`. Which settings should an application use on this PC, and when should it change strategy? See the [current evidence](docs/state.md) and [experiment protocol](docs/protocol.md).
 
+**26 December 2026 handoff.** The [latest results](docs/state.md#phase-5--final-resident-results) support a supervised [programming candidate](configs/qwen4.toml). No unattended profile qualified. See the [human guide](Qwen4-Human-Context.md), [Codex configuration](Qwen4-AI-Context.md) and [WhatsApp application design](Qwen4-WA.md). The generated PDF is local at `.local/handoff/Qwen4Report.pdf`.
+
 ## Command guide
 
 Use `PYTHONPATH=src python3 -B -m llmbench --help` for the full list. In a command such as `phase4m3p5_256k`, the numbers identify Phase 4, Mega 3 and Part 5. The last word describes the experiment. Shared commands such as `review` have no phase prefix.
@@ -312,9 +314,7 @@ ls -lt .local/smoke/mega3-p*.json
 | 2 | How do cache reuse, source edits, follow-ups and topic switches affect latency and correctness? | 12 sessions × 9 turns | ~2 h | 3 h |
 | 3 (optional) | Does one model load stay responsive through three cycles with long idle periods? | 1 session × 18 turns | 45–60 min | 1 h |
 
-**Runtime update for the Part 2 retry.** The 26 December preflight stopped before loading. The same retry command now accounts for this exact zero-request attempt and verifies the updated Ollama 0.40.26, llama.cpp build `868803eb5`, ROCm files and kernel. The first two sessions retain the old runtime. Review timings by version. The next 48K session is the first live test of the new build.
-
-**Continue the reviewed Part 2 stop.** Save your work and close memory-heavy applications first. Keep Ollama idle. The retry verifies the original shutdown and requires 60 seconds of idle telemetry with at least 26.13 GiB of RAM available, recovered VRAM and no new swap-out. The command keeps sessions 1–2, repeats the entire 48K regression session, finishes sessions 4–12, then runs Part 3. Allow about three hours for 108 requests, with a four-hour limit plus the shutdown delay. Only this specific stop is eligible.
+**Historical commands only.** The reviewed retry below already ran. It carried sessions 1 and 2, verified sessions 3–8 on the updated runtime and stopped after session 9 during recovery. The remaining queue and shutdown examples describe previous operation. Do not use the session 3 retry for the new stop.
 
 ```bash
 cd ~/Projects/BenchmarkQwen435BA3b &&

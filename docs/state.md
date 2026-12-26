@@ -1,8 +1,8 @@
 # BenchmarkQwen435BA3b | Current state
 
-**2026-12-26 · [Phase 5 Part 2 retry prepared](#phase-5--part-2-recovery-timeout).** Sessions 1 and 2 passed. Session 3 stopped at release after nine exact answers. Use the [reviewed continuation](../README.md#phase-5--application-and-resident-confirmation) for sessions 3–12 and Part 3. Xhigh remains unqualified for unattended accuracy.
+**26 December 2026 · Campaign paused after [session 9](#phase-5--final-resident-results).** No profile qualified for unattended correctness. Keep the [64K xhigh candidate](../configs/qwen4.toml) for supervised programming. The session 3 retry has already run. Do not restart the old queue. No new hardware campaign is planned.
 
-The [command guide](../README.md#command-guide) maps the historical runs to the phase and part names. The current [Phase 5 queue](../README.md#phase-5--application-and-resident-confirmation) starts with `phase5p2_resident` and can include `phase5p3_sustain`. The refactored runner verified the saved chain through Part 1Bis and selected xhigh. The accuracy decision remains unchanged. All 217 offline tests passed. Compared with 26 earlier previews, only the Phase 3 Part 6 label changed in two descriptions. No inference or power-off was performed during this refactor.
+See the [application guide](../Qwen4-AI-Context.md), [terminal guide](../Qwen4-Human-Context.md), [WhatsApp design](../Qwen4-WA.md) and local report `.local/handoff/Qwen4Report.pdf`. The [command guide](../README.md#command-guide) maps the recorded experiments to phase names.
 
 ## Progress and next decision
 
@@ -26,7 +26,7 @@ The [command guide](../README.md#command-guide) maps the historical runs to the 
 | 4 · Mega 3 parts 5 and 6 | 42/54 strict at 256K. Low effort exported all 96 records in one request on 3/3 logs. Off passed 0/12 complete jobs. |
 | 5 · Application confirmation | [Part 1](#phase-5--part-1-results) scored 48/60 low, 57/60 xhigh and 4/15 shuffled exports. No profile qualified for Part 2. |
 | 5 · Part 1Bis | Xhigh missed one mandatory boundary case and two state cases. Retain the failed qualification and measure resident performance separately. |
-| 5 · Part 2 | 27 exact answers, 18 from sessions with verified release. Session 3 stopped on residual swap. Part 3 has not started. |
+| 5 · Part 2 | 8/12 sessions passed recovery. Session 9 answered correctly but recovery timed out. Part 3 did not run. |
 
 ## Local evidence
 
@@ -488,7 +488,31 @@ The summary was saved at 17:50:33 CET. Ubuntu logged an orderly power-off at 17:
 
 The 26 December retry `phase5-p2-cfbe7499743046a59a8041f130d2e950` passed the 60-second idle check, then stopped at discovery with zero model loads and zero requests. The two rows were carried over from 24 December. The owner cancelled shutdown. The launcher and model were unchanged. Ollama changed from 0.40.21 to 0.40.26, llama.cpp from `59b716523` to `868803eb5`, the HIP and server implementation files changed, and the kernel moved from 7.0.0-48-generic to 7.0.0-56-generic. Both branches checked the same old runtime hashes. The discovery error prevented the sensor wake on a suspended dedicated GPU, producing secondary errors.
 
-The new metadata-only 64K check `preflight-9f3a4d2dabc74d36bfb740227505ecc9` verified the 33.60 GiB GGUF and identified the RX 7900 XTX on ROCm0 with its 272 W cap. It reported 23.96 GiB free VRAM and 25.35 GiB available RAM. Close memory-heavy programs to meet the separate 26.13 GiB post-reboot idle requirement. The [retry command](../README.md#phase-5--application-and-resident-confirmation) still selects sessions 3–12 and Part 3. Report performance by runtime. Inference and recovery on the new runtime remain untested.
+The new metadata-only 64K check `preflight-9f3a4d2dabc74d36bfb740227505ecc9` verified the 33.60 GiB GGUF and identified the RX 7900 XTX on ROCm0 with its 272 W cap. It reported 23.96 GiB free VRAM and 25.35 GiB available RAM. Close memory-heavy programs to meet the separate 26.13 GiB post-reboot idle requirement. The retry was restricted to this reviewed runtime and the 64K resident plan.
+
+### Phase 5 · Final resident results
+
+The final batch `phase5-p2-7e3e2d5662164553b04fd512c1e4eadd` carried two verified sessions from 24 December. On 26 December it ran sessions 3 through 9 with the new runtime, 64K, 37 layers, Q8_0 K/V, MTP depth 2, xhigh and 8,192 output tokens. Six new sessions verified release, including extended residual reviews for sessions 3 and 6. With the two carried rows this gives 72 exact turns in eight verified sessions. The new build alone produced 63/63 exact turns including the stopped ninth session, 54 in fully released sessions. Exclude the earlier session 3 attempt from these totals. Sessions 10–12 and the 45-minute Part 3 remain unobserved.
+
+| New sessions 3–9, seven observations per turn | Median request s | Median first visible s | Median cached tokens |
+| --- | ---: | ---: | ---: |
+| Cold | 16.44 | 16.06 | 0 |
+| Repeat | 3.52 | 2.98 | 24,581 |
+| Changed question | 3.78 | 3.34 | 24,073 |
+| Late edit | 16.35 | 15.84 | 14 |
+| Early edit | 16.02 | 15.55 | 14 |
+| Follow-up | 3.37 | 2.89 | 24,581 |
+| Second follow-up | 4.12 | 3.65 | 24,775 |
+| Unrelated | 16.41 | 16.01 | 14 |
+| Return | 16.06 | 15.70 | 14 |
+
+Cold median prompt and decode speeds were 1,819 and 70.25 tokens/s. First load was 44.01 s, the next six 2.92–2.94 s. All seven repeats and returns matched the first visible answer byte for byte. Follow-ups supplied expected assistant messages. This measures controlled prefix reuse. The longest verified session was 428.7 s on this build, 600.1 s on the previous build, both including waits.
+
+**Stop.** Worker `smoke-20261226T105620.432045Z-26c0f077` exited zero after 9/9 exact 48K patch turns. All 45 post-exit observations found no loaded model, restored VRAM, improved available RAM and no page movement. Swap rose from 328 to 700 KiB during the worker. A recovery reading of 0.01% full memory PSI avg10 made the extended residual check ineligible. Net growth of 372 KiB still failed the strict 45-second rule. The counters do not identify the process or prove a leak. Leave the failure and recovery policy intact.
+
+**Hardware.** Seven new sessions kept at least 24.02 GiB available RAM and 4.09 GiB free dedicated VRAM. CPU peaked at 64.75 °C, GPU edge/junction/memory at 57/89/70 °C and GPU power at 309 W sampled. No watchdog warnings or blocking hardware faults. The 272 W cap is a setting. An individual reading does not measure sustained consumption.
+
+**Handoff.** Reviewed 1,285 run directories and 1,366 response records through 26 December. Verified the prior chain through Mega 3, 191 completed Phase 5 worker rows and the final diagnostic answers. Preserve the earlier version's measurements separately. The [evidence ledger](evidence.csv) counts resident answers per actual attempt, including the first session 3 stop. No new inference, benchmark code, queued run or shutdown. Only consider targeted real-code, WhatsApp and sustained-use evaluations if the intended application needs them.
 
 ### What the installed model uses
 
