@@ -113,12 +113,13 @@ def observe(result, packet):
 
 
 class Watchdog:
-    def __init__(self, caps):
+    def __init__(self, caps, *, target=None):
         ctx = multiprocessing.get_context("spawn")
         self.port = ctx.RawValue("i", 0)
         self.pipe, child = ctx.Pipe()
+        args = (child, self.port, os.getpid(), caps)
         self.process = ctx.Process(target=monitor.sample_loop, daemon=True,
-                                   args=(child, self.port, os.getpid(), caps))
+                                   args=args if target is None else (*args, target))
         self.process.start()
         child.close()
         self.deadline = time.monotonic() + 12

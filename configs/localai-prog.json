@@ -1,0 +1,16 @@
+{
+  "qwen38": {
+    "context": 32768,
+    "input": 22528,
+    "output": 8192,
+    "effort": "medium",
+    "temperature": 0
+  },
+  "glimmer": {
+    "context": 16384,
+    "input": 10240,
+    "output": 4096,
+    "effort": "medium",
+    "temperature": 0
+  }
+}

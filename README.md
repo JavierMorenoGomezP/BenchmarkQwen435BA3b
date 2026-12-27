@@ -4,6 +4,10 @@ Local Ollama benchmarking on Ubuntu for `qwen4:35b-a3b`. Which settings should a
 
 **26 December 2026 handoff.** The [latest results](docs/state.md#phase-5--final-resident-results) support a supervised [programming candidate](configs/qwen4.toml). No unattended profile qualified. See the [human guide](Qwen4-Human-Context.md), [Codex configuration](Qwen4-AI-Context.md) and [WhatsApp application design](Qwen4-WA.md). The generated PDF is local at `.local/handoff/Qwen4Report.pdf`.
 
+## VS Code
+
+Select **LocalAIProg** in a local **Ask** chat and choose Qwen4, Qwen 3.8 27B or Muse Glimmer 1.5. You can also run **LocalAIProg: Ask About Selection** in a trusted editor. The original Ollama entries remain separate. See the [provider guide](integrations/vscode/README.md) for the offline profile check, operating limits and local dependencies.
+
 ## Command guide
 
 Use `PYTHONPATH=src python3 -B -m llmbench --help` for the full list. In a command such as `phase4m3p5_256k`, the numbers identify Phase 4, Mega 3 and Part 5. The last word describes the experiment. Shared commands such as `review` have no phase prefix.

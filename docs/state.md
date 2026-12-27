@@ -4,6 +4,25 @@
 
 See the [application guide](../Qwen4-AI-Context.md), [terminal guide](../Qwen4-Human-Context.md), [WhatsApp design](../Qwen4-WA.md) and local report `.local/handoff/Qwen4Report.pdf`. The [command guide](../README.md#command-guide) maps the recorded experiments to phase names.
 
+## VS Code integration · 26 December 2026
+
+**Current installation.** [LocalAIProg](../integrations/vscode/README.md) v1.1.0 replaces the original Local Qwen4 group in place. The extension ID remains `local-llmbench.qwen4-programming` for upgrades. Select one model in Ask or via **LocalAIProg: Ask About Selection**. The Qwen4 programming configuration is unchanged. The two added profiles use the existing verified loopback Ollama 0.40.26 service, automatic placement, Q4_0 KV setting, temperature zero, seed 7900 and five-second keep-alive. Change the budget and effort via **LocalAIProg: Edit Ollama Profiles** in [the JSON file](../configs/localai-prog.json).
+
+| Ollama target | Tag digest prefix | Weights | Effort | Window / input / output | Basis |
+| --- | --- | --- | --- | --- | --- |
+| `qwen3.8:27b` | `aaee06c39dcf` | Q4_K_M | medium | 32K / 22K / 8K | Historical Qwen 3.8 handoff from the 0.40.21 installation. The input cap adds 2K spare. |
+| `muse-glimmer-1.5:latest` | `3f2693b5ab12` | Q4_K_S | medium | 16K / 10K / 4K | Untested starting point. The installed model supports low through xhigh. The [model card](https://ollama.com/library/muse-glimmer-1.5) gives background only. |
+
+Both new profiles passed local read-only checks of the exact digest, model metadata, advertised reasoning, service configuration and resource monitoring. The shared watchdog and stream parser now accept an explicit pinned target while retaining the original benchmark defaults. The provider keeps one supervised request, no retries and verified recovery before returning an answer. The Ollama input check uses a byte estimate before sending, disables truncation and checks the reported count afterward. All 240 Python tests and ten provider tests passed. A temporary VS Code extension host discovered all three profiles, verified the offline previews and opened the settings file. No model loads, live chats, service changes or new accuracy conclusions.
+
+### Initial Qwen4 provider
+
+Installed the [Qwen4 Programming provider](../integrations/vscode/README.md) v1.0.0 in VS Code 1.151.1. The provider uses the existing local `q4-code` launcher, one text request per approval. Discovery and the offline command do not launch inference. The 64K slot has a 48K rendered input cap and an 8K output allowance including reasoning. Chat history supplied by the editor goes into a labeled text prompt. No tools, resident worker or new listener. Keep the existing Ollama service idle. Its original provider remains separate.
+
+The local service reported Ollama 0.40.26, the pinned Q4_K_M digest and zero loaded models. Its settings specify loopback only, cloud disabled, one slot, one loaded model, 32K context and Q4_0 KV. No service changes. Preflight `preflight-aa1be90cffb141329eaf62161062506f` verified the 64K standalone configuration with 23.41 GiB available RAM, 23.96 GiB free VRAM, zero swap used and the advisory at boot. The model scan peaked at 0.00% full memory PSI avg10.
+
+All 234 Python tests and seven offline provider checks passed. An isolated VS Code extension-host test discovered the model through `vscode.lm.selectChatModels` and verified the offline launcher preview. Live editor inference, multi-turn answer quality and sustained use remain untested. No change to the Phase 5 decision.
+
 ## Progress and next decision
 
 | Step | Evidence and decision |

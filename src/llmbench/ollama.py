@@ -4,19 +4,29 @@ import hashlib
 import http.client
 import json
 import re
+from typing import NamedTuple
 
 from .profile import CONTEXT, DIGEST, DIGEST_PREFIX, MODEL
 
 MAX_BYTES = 8 * 1024 * 1024
 
 
-def metadata(path):
+class Target(NamedTuple):
+    model: str
+    digest: str
+    context: int
+
+
+DEFAULT_TARGET = Target(MODEL, DIGEST, CONTEXT)
+
+
+def metadata(path, *, model=MODEL):
     if path not in ("/api/version", "/api/tags", "/api/show", "/api/ps"):
         raise ValueError("Unsupported metadata path")
     connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=4)
     try:
         if path == "/api/show":
-            connection.request("POST", path, json.dumps({"model": MODEL}),
+            connection.request("POST", path, json.dumps({"model": model}),
                                {"Content-Type": "application/json"})
         else:
             connection.request("GET", path)
@@ -45,10 +55,10 @@ def models(path):
     return rows
 
 
-def check_local(row):
+def check_local(row, model=MODEL):
     if any(row.get(key) for key in ("remote_host", "remote_model", "remote", "cloud")):
         raise ValueError("Remote model metadata refused")
-    if any(row[key] != MODEL for key in ("model", "name") if key in row):
+    if any(row[key] != model for key in ("model", "name") if key in row):
         raise ValueError("Conflicting model names")
 
 

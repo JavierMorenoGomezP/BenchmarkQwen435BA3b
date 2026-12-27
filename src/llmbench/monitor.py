@@ -9,7 +9,6 @@ import subprocess
 import time
 
 from . import desktop, ollama
-from .profile import CONTEXT, DIGEST, MODEL
 
 FAULT = re.compile(
     r"VK_ERROR_|vk::(?:DeviceLost|OutOfDeviceMemory)Error|Vulkan.*device lost|"
@@ -108,24 +107,24 @@ def screen_journal(blockers, advisories=None):
     return faults
 
 
-def placement():
+def placement(target=ollama.DEFAULT_TARGET):
     rows = ollama.models("/api/ps")
     if not rows:
         return None
     if len(rows) != 1:
         raise RuntimeError("Competing loaded models")
     row = rows[0]
-    ollama.check_local(row)
-    if (row.get("model", row.get("name")) != MODEL
-            or row.get("digest") not in (DIGEST, "sha256:" + DIGEST)):
+    ollama.check_local(row, target.model)
+    if (row.get("model", row.get("name")) != target.model
+            or row.get("digest") not in (target.digest, "sha256:" + target.digest)):
         raise RuntimeError("Unexpected running model identity")
     size, vram = row.get("size"), row.get("size_vram")
     if type(size) is not int or type(vram) is not int or not 0 <= vram <= size or size == 0:
         raise RuntimeError("Unknown placement")
-    if row.get("context_length") != CONTEXT:
+    if row.get("context_length") != target.context:
         raise RuntimeError("Unverified or different effective context")
     return {"size_bytes": size, "gpu_bytes": vram, "non_vram_bytes": size - vram,
-            "gpu_percent": round(100 * vram / size, 2), "context": CONTEXT,
+            "gpu_percent": round(100 * vram / size, 2), "context": target.context,
             "placement": "gpu" if vram == size else "mixed" if vram else "cpu"}
 
 
@@ -151,7 +150,7 @@ def streaks(previous, warnings):
     return {name: previous.get(name, 0) + 1 for name in warnings if name.endswith(" warning")}
 
 
-def sample_loop(pipe, port, parent, caps):
+def sample_loop(pipe, port, parent, caps, target=None):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     counts = {}
     packet = {}
@@ -172,7 +171,7 @@ def sample_loop(pipe, port, parent, caps):
                     faults.append("Journal fault")
             if not faults:
                 check_clients(port)
-                packet["model"] = placement()
+                packet["model"] = placement() if target is None else placement(target)
             pipe.send(packet)
             if faults or pipe.poll(max(0, start + 1 - time.monotonic())):
                 return

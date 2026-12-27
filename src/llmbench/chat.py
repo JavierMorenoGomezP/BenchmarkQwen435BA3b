@@ -8,10 +8,10 @@ import threading
 import time
 
 from . import ollama, phase4_score, phase5_tasks, workload
-from .profile import CONTEXT, DIGEST, MODEL, OUTPUT, REQUEST_SECONDS
+from .profile import CONTEXT, OUTPUT, REQUEST_SECONDS
 
 
-def metrics(final, body):
+def metrics(final, body, *, context=CONTEXT):
     keys = ("load_duration", "total_duration", "prompt_eval_count", "prompt_eval_duration",
             "eval_count", "eval_duration")
     if any(type(final.get(k)) is not int or final[k] < 0 for k in keys):
@@ -22,7 +22,7 @@ def metrics(final, body):
     if type(cached) is not int or not 0 <= cached <= prompt or not prompt:
         raise ValueError("Invalid prompt accounting")
     budget = body["options"]["num_predict"]
-    if prompt + budget > CONTEXT or generated > budget:
+    if prompt + budget > context or generated > budget:
         raise ValueError("Token reserve or output limit exceeded")
     prompt_ns = final["prompt_eval_duration"]
     generation_ns = final["eval_duration"]
@@ -40,7 +40,10 @@ def metrics(final, body):
 def receive(response, plan, stats, start):
     if response.status != 200:
         raise RuntimeError(f"Chat HTTP {response.status}")
-    for _ in range(2048):
+    target = plan.get("local_target", ollama.DEFAULT_TARGET)
+    # The programming profiles have larger bounded reasoning and answer budgets.
+    budget = plan["body"]["options"]["num_predict"]
+    for _ in range(max(2048, 2 * budget + 128)):
         line = response.readline(65537)
         if not line:
             raise RuntimeError("Partial stream without done")
@@ -51,10 +54,10 @@ def receive(response, plan, stats, start):
         chunk = json.loads(line, parse_constant=ollama.reject_constant)
         if not isinstance(chunk, dict) or chunk.get("error"):
             raise ValueError("Chat returned an error")
-        ollama.check_local(chunk)
-        if chunk.get("digest", DIGEST) not in (DIGEST, "sha256:" + DIGEST):
+        ollama.check_local(chunk, target.model)
+        if chunk.get("digest", target.digest) not in (target.digest, "sha256:" + target.digest):
             raise ValueError("Unexpected response digest")
-        if chunk.get("model") != MODEL or type(chunk.get("done")) is not bool:
+        if chunk.get("model") != target.model or type(chunk.get("done")) is not bool:
             raise ValueError("Unverified stream identity or termination")
         message = chunk.get("message", {})
         if not isinstance(message, dict) or message.get("tool_calls"):
@@ -62,15 +65,16 @@ def receive(response, plan, stats, start):
         if message.get("thinking"):
             stats["reasoning_seen"] = True
         text = message.get("content", "")
-        if not isinstance(text, str) or len(stats["answer"]) + len(text) > 16384:
+        if not isinstance(text, str) or len(stats["answer"]) + len(text) > max(16384, 4 * budget):
             raise ValueError("Invalid visible output")
         if text.strip() and stats["first_visible_s"] is None:
             stats["first_visible_s"] = time.monotonic() - start
         stats["answer"] += text
         if chunk["done"]:
-            stats.update(done_reason=chunk.get("done_reason"),
-                         correct=stats["answer"].strip() == plan["expected_text"])
-            stats.update(metrics(chunk, plan["body"]))
+            stats["done_reason"] = chunk.get("done_reason")
+            if "expected_text" in plan:
+                stats["correct"] = stats["answer"].strip() == plan["expected_text"]
+            stats.update(metrics(chunk, plan["body"], context=target.context))
             return
     raise RuntimeError("Too many stream chunks")
 
